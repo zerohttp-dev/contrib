@@ -303,37 +303,71 @@ func TestIntegration_ReplayerCluster(t *testing.T) {
 
 func TestIntegration_ReplayerGap(t *testing.T) {
 	client := newIntegrationClusterClient(t)
-	key := integrationKey("cluster-gap")
-	t.Cleanup(func() { _ = client.Del(context.Background(), key).Err() })
 
-	r := NewReplayer(client, ReplayerConfig{StreamKey: key, MaxLen: -1})
-	first := storeUntilID(t, r, "one")
-	storeUntilID(t, r, "two")
-	storeUntilID(t, r, "three")
+	t.Run("xdel", func(t *testing.T) {
+		key := integrationKey("cluster-gap-xdel")
+		t.Cleanup(func() { _ = client.Del(context.Background(), key).Err() })
+		r := NewReplayer(client, ReplayerConfig{StreamKey: key, MaxLen: -1})
+		first := storeUntilID(t, r, "one")
+		second := storeUntilID(t, r, "two")
+		storeUntilID(t, r, "three")
 
-	// Keep only the newest entry so the first two are trimmed.
-	if err := client.XTrimMaxLen(context.Background(), key, 1).Err(); err != nil {
-		t.Fatalf("XTRIM: %v", err)
-	}
-	info, err := client.XInfoStream(context.Background(), key).Result()
-	if err != nil {
-		t.Fatalf("XINFO STREAM: %v", err)
-	}
-	if info.MaxDeletedEntryID == "" {
-		t.Skip("server does not report max-deleted-entry-id")
-	}
+		if err := client.XDel(context.Background(), key, second.ID).Err(); err != nil {
+			t.Fatalf("XDEL: %v", err)
+		}
+		info, err := client.XInfoStream(context.Background(), key).Result()
+		if err != nil {
+			t.Fatalf("XINFO STREAM: %v", err)
+		}
+		if info.MaxDeletedEntryID == "" {
+			t.Skip("server does not report max-deleted-entry-id")
+		}
 
-	var replayed int
-	_, err = r.Replay(first.ID, func(zsse.Event) error {
-		replayed++
-		return nil
+		var replayed int
+		_, err = r.Replay(first.ID, func(zsse.Event) error {
+			replayed++
+			return nil
+		})
+		if err == nil {
+			t.Fatalf("Replay replayed %d events across a deleted gap, want an error", replayed)
+		}
+		if !strings.Contains(err.Error(), "no longer retained") {
+			t.Fatalf("Replay error = %v, want retained-history gap", err)
+		}
 	})
-	if err == nil {
-		t.Fatalf("Replay replayed %d events across a trimmed gap, want an error", replayed)
-	}
-	if !strings.Contains(err.Error(), "older than retained history") {
-		t.Fatalf("Replay error = %v, want retained-history gap", err)
-	}
+
+	t.Run("xtrim", func(t *testing.T) {
+		key := integrationKey("cluster-gap-xtrim")
+		t.Cleanup(func() { _ = client.Del(context.Background(), key).Err() })
+		r := NewReplayer(client, ReplayerConfig{StreamKey: key, MaxLen: -1})
+		first := storeUntilID(t, r, "one")
+		storeUntilID(t, r, "two")
+		storeUntilID(t, r, "three")
+
+		// Keep only the newest entry so the first two are trimmed.
+		if err := client.XTrimMaxLen(context.Background(), key, 1).Err(); err != nil {
+			t.Fatalf("XTRIM: %v", err)
+		}
+		info, err := client.XInfoStream(context.Background(), key).Result()
+		if err != nil {
+			t.Fatalf("XINFO STREAM: %v", err)
+		}
+		if info.EntriesAdded == 0 {
+			t.Skip("server does not report entries-added")
+		}
+
+		var replayed int
+		_, err = r.Replay(first.ID, func(zsse.Event) error {
+			replayed++
+			return nil
+		})
+		if err == nil {
+			t.Fatalf("Replay replayed %d events across a trimmed gap, want an error", replayed)
+		}
+		if !strings.Contains(err.Error(), "no longer retained") {
+			t.Fatalf("Replay error = %v, want retained-history gap", err)
+		}
+	})
 }
 
 type clusterNodeInfo struct {

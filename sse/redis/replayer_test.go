@@ -526,6 +526,33 @@ func TestReplayGap(t *testing.T) {
 	}
 }
 
+func TestTrimmedGap(t *testing.T) {
+	tests := []struct {
+		name         string
+		after        streamID
+		firstID      string
+		entriesAdded int64
+		length       int64
+		want         bool
+	}{
+		{name: "no removals", after: streamID{ms: 10}, firstID: "10-0", entriesAdded: 5, length: 5, want: false},
+		{name: "removed before after", after: streamID{ms: 10}, firstID: "5-0", entriesAdded: 10, length: 5, want: false},
+		{name: "removed at after", after: streamID{ms: 10}, firstID: "10-0", entriesAdded: 10, length: 5, want: false},
+		{name: "removed after after", after: streamID{ms: 5}, firstID: "10-0", entriesAdded: 10, length: 5, want: true},
+		{name: "empty after removals", after: streamID{ms: 5}, firstID: "", entriesAdded: 10, length: 0, want: true},
+		{name: "metadata missing", after: streamID{ms: 5}, firstID: "", entriesAdded: 0, length: 3, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := trimmedGap(tt.after, tt.firstID, tt.entriesAdded, tt.length)
+			if got != tt.want {
+				t.Fatalf("trimmedGap(%v, %q, %d, %d) = %v, want %v",
+					tt.after, tt.firstID, tt.entriesAdded, tt.length, got, tt.want)
+			}
+		})
+	}
+}
+
 type failXAddClient struct {
 	StreamClient
 }

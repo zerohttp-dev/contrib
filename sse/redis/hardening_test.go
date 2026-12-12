@@ -110,6 +110,46 @@ func (f *failingSubOps) Subscribe(context.Context, ...string) error {
 
 func (f *failingSubOps) Unsubscribe(context.Context, ...string) error { return nil }
 
+func TestConfirmWaiters_CloseAll(t *testing.T) {
+	mr := miniredis.RunT(t)
+	b := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "waiters"})
+	key := subConfirmKey{channel: "confirm:news", kind: "subscribe"}
+	first := b.addConfirmWaiter(key)
+	second := b.addConfirmWaiter(key)
+
+	b.observeSubscription(&redis.Subscription{Kind: "subscribe", Channel: "confirm:news"})
+
+	for i, waiter := range []chan struct{}{first, second} {
+		select {
+		case <-waiter:
+		default:
+			t.Fatalf("waiter %d was not closed", i)
+		}
+	}
+}
+
+func TestConfirmWaiters_RemoveOne(t *testing.T) {
+	mr := miniredis.RunT(t)
+	b := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "waiters"})
+	key := subConfirmKey{channel: "confirm:news", kind: "subscribe"}
+	removed := b.addConfirmWaiter(key)
+	kept := b.addConfirmWaiter(key)
+
+	b.removeConfirmWaiter(key, removed)
+	b.observeSubscription(&redis.Subscription{Kind: "subscribe", Channel: "confirm:news"})
+
+	select {
+	case <-removed:
+		t.Fatal("removed waiter was closed by a later confirmation")
+	default:
+	}
+	select {
+	case <-kept:
+	default:
+		t.Fatal("remaining waiter was not closed")
+	}
+}
+
 func TestReconcile_KeepsRetryOnNoOp(t *testing.T) {
 	mr := miniredis.RunT(t)
 	b := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "retry"})

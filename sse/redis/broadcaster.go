@@ -310,7 +310,7 @@ type Broadcaster struct {
 	// confirmMu guards subscription confirmation waiters. The run goroutine
 	// closes a waiter when Redis confirms the matching channel command.
 	confirmMu      sync.Mutex
-	confirmWaiters map[subConfirmKey]chan struct{}
+	confirmWaiters map[subConfirmKey][]chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -604,7 +604,7 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		maxReplayDedupIDs:                 c.MaxReplayDedupIDs,
 		metrics:                           newBroadcasterMetrics(c.Metrics, c.InstanceID),
 		ready:                             make(chan struct{}),
-		confirmWaiters:                    make(map[subConfirmKey]chan struct{}),
+		confirmWaiters:                    make(map[subConfirmKey][]chan struct{}),
 		ctx:                               ctx,
 		cancel:                            cancel,
 		done:                              make(chan struct{}),
@@ -948,10 +948,11 @@ func (b *Broadcaster) forceSubscribe(topic string) error {
 }
 
 // addConfirmWaiter registers interest in the next confirmation for key.
+// Multiple replays can wait on the same channel, so waiters are a list.
 func (b *Broadcaster) addConfirmWaiter(key subConfirmKey) chan struct{} {
 	waiter := make(chan struct{})
 	b.confirmMu.Lock()
-	b.confirmWaiters[key] = waiter
+	b.confirmWaiters[key] = append(b.confirmWaiters[key], waiter)
 	b.confirmMu.Unlock()
 	return waiter
 }
@@ -959,8 +960,18 @@ func (b *Broadcaster) addConfirmWaiter(key subConfirmKey) chan struct{} {
 // removeConfirmWaiter drops a waiter that was not confirmed in time.
 func (b *Broadcaster) removeConfirmWaiter(key subConfirmKey, waiter chan struct{}) {
 	b.confirmMu.Lock()
-	if b.confirmWaiters[key] == waiter {
+	waiters := b.confirmWaiters[key]
+	for i, candidate := range waiters {
+		if candidate != waiter {
+			continue
+		}
+		waiters = append(waiters[:i], waiters[i+1:]...)
+		break
+	}
+	if len(waiters) == 0 {
 		delete(b.confirmWaiters, key)
+	} else {
+		b.confirmWaiters[key] = waiters
 	}
 	b.confirmMu.Unlock()
 }
@@ -976,9 +987,9 @@ func (b *Broadcaster) observeSubscription(sub *redis.Subscription) {
 	}
 	key := subConfirmKey{channel: sub.Channel, kind: sub.Kind}
 	b.confirmMu.Lock()
-	waiter := b.confirmWaiters[key]
-	if waiter != nil {
-		delete(b.confirmWaiters, key)
+	waiters := b.confirmWaiters[key]
+	delete(b.confirmWaiters, key)
+	for _, waiter := range waiters {
 		close(waiter)
 	}
 	b.confirmMu.Unlock()

@@ -40,8 +40,8 @@
 // set by MaxReplayDedupIDs. Replay ends at the newest stream entry present when
 // it starts, so events appended during replay are delivered live instead of
 // extending catch-up. An invalid Last-Event-ID returns an error before the SSE
-// response is committed. When Redis reports a maximum deleted entry ID (Redis
-// 7 and later), a Last-Event-ID older than retained history also returns an
+// response is committed. When Redis reports enough stream metadata (Redis 7
+// and later), a Last-Event-ID older than retained history also returns an
 // error instead of silently skipping the gap. MaxConcurrentReplays bounds the
 // number of simultaneous replays.
 //

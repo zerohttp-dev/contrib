@@ -287,8 +287,8 @@ func (r *Replayer) Store(event zsse.Event) zsse.Event {
 // are not chased: a busy stream would otherwise keep moving the end of the
 // replay and delay live delivery indefinitely. An empty afterID replays from
 // the beginning of the stream. An invalid afterID, or one older than retained
-// history when Redis reports deleted entries, returns an error instead of
-// silently skipping a gap. When Topic is configured, entries tagged with
+// history when Redis reports enough stream metadata, returns an error instead
+// of silently skipping a gap. When Topic is configured, entries tagged with
 // another topic are skipped. Stream history is read in bounded pages so a
 // reconnect does not load the whole retained stream into memory at once.
 func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, error) {
@@ -411,11 +411,13 @@ type xinfoStreamer interface {
 	XInfoStream(ctx context.Context, key string) *redis.XInfoStreamCmd
 }
 
-// checkReplayGap returns an error when afterID is older than the oldest entry
-// that may have been trimmed. Redis 7 and later report the maximum deleted
-// entry ID; older servers cannot distinguish trimmed entries from a time gap,
-// so the check is skipped there. Errors from the optional metadata lookup are
-// ignored and left to the replay itself.
+// checkReplayGap returns an error when afterID is older than retained history.
+// It detects entries removed by XDEL through max-deleted-entry-id and entries
+// removed by XTRIM or XADD MAXLEN through entries-added versus length and the
+// oldest retained ID. Redis 7 and later report the fields; older servers
+// cannot distinguish removed entries from a time gap, so the check is skipped
+// there. Errors from the optional metadata lookup are ignored and left to the
+// replay itself.
 func (r *Replayer) checkReplayGap(afterID string) error {
 	if afterID == "" {
 		return nil
@@ -435,22 +437,43 @@ func (r *Replayer) checkReplayGap(afterID string) error {
 	if err != nil {
 		return nil
 	}
-	if !replayGap(after, stream.MaxDeletedEntryID) {
+	deleted := replayGap(after, stream.MaxDeletedEntryID)
+	trimmed := trimmedGap(after, stream.FirstEntry.ID, stream.EntriesAdded, stream.Length)
+	if !deleted && !trimmed {
 		return nil
 	}
 	return fmt.Errorf(
-		"sse/redis: Last-Event-ID %q is older than retained history (entries through %q were removed)",
-		afterID, stream.MaxDeletedEntryID,
+		"sse/redis: Last-Event-ID %q predates entries that are no longer retained; replay cannot be gap-free",
+		afterID,
 	)
 }
 
-// replayGap reports whether entries after afterID may have been trimmed.
+// replayGap reports whether entries after afterID were removed by XDEL.
 func replayGap(after streamID, maxDeleted string) bool {
 	deleted, ok := parseStreamID(maxDeleted)
 	if !ok {
 		return false
 	}
 	return after.before(deleted)
+}
+
+// trimmedGap reports whether trimming removed entries after afterID. Redis
+// does not update max-deleted-entry-id for XTRIM or XADD MAXLEN, so compare
+// the total number of entries added with the current length and the oldest
+// retained ID.
+func trimmedGap(after streamID, firstID string, entriesAdded, length int64) bool {
+	if entriesAdded <= length {
+		return false
+	}
+	if firstID == "" {
+		// Entries were removed and none remain.
+		return true
+	}
+	first, ok := parseStreamID(firstID)
+	if !ok {
+		return false
+	}
+	return after.before(first)
 }
 
 // pageSize bounds a replay page by entry count and by estimated payload size.
