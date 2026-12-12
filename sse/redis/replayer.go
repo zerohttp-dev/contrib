@@ -30,8 +30,8 @@ var (
 
 // ReplayerConfig configures a Replayer.
 type ReplayerConfig struct {
-	// StreamKey is the Redis Stream that holds events.
-	// Default: "sse:events".
+	// StreamKey is the Redis Stream that holds events. It namespaces the
+	// application on a shared Redis instance. Default: "zerohttp:sse:events".
 	StreamKey string
 
 	// Topic scopes the replayer to events stored with this topic. Store writes
@@ -41,16 +41,17 @@ type ReplayerConfig struct {
 	// Default: empty.
 	Topic string
 
-	// MaxLen bounds the stream length using approximate trimming.
-	// Zero uses the default; a negative value disables trimming. Set a small
-	// value to bound memory use. Default: 1000.
+	// MaxLen bounds the stream length using approximate trimming. Trimming is
+	// stream-wide, so when topic-scoped replayers share a stream, a busy topic
+	// can evict another topic's entries. Zero uses the default; a negative
+	// value disables trimming. Set a small value to bound memory use.
+	// Default: 1000.
 	MaxLen int64
 
-	// OnError is called when Store cannot persist an event, decodes a stored
-	// entry during Replay, or receives a Last-Event-ID that is not a valid
-	// stream ID. Replay returns its own operation errors to the caller instead.
-	// Calls may come from multiple goroutines; panics from the callback are
-	// recovered.
+	// OnError is called when Store cannot persist an event or Replay decodes a
+	// malformed stored entry. Replay returns operation errors, including an
+	// invalid Last-Event-ID, to the caller instead. Calls may come from
+	// multiple goroutines; panics from the callback are recovered.
 	OnError func(error)
 
 	// OperationTimeout bounds each Redis operation issued by Store and Replay.
@@ -70,7 +71,7 @@ type ReplayerConfig struct {
 
 // DefaultReplayerConfig is the default configuration for Replayer.
 var DefaultReplayerConfig = ReplayerConfig{
-	StreamKey:        "sse:events",
+	StreamKey:        "zerohttp:sse:events",
 	MaxLen:           1000,
 	OperationTimeout: 5 * time.Second,
 	MaxEventBytes:    1 << 20,
@@ -173,15 +174,27 @@ const (
 
 	// replayPageSize bounds how many stream entries are fetched and decoded per
 	// XRANGE, so replaying a long stream does not allocate the whole history at
-	// once. With the default 1 MiB MaxEventBytes the worst-case page is about
-	// 32 MiB.
+	// once.
 	replayPageSize = 32
+
+	// replayPageBytes bounds a replay page by estimated payload size. The page
+	// entry count is reduced when MaxEventBytes is large, so a page stays near
+	// this budget instead of multiplying the entry limit by the maximum event
+	// size.
+	replayPageBytes = 4 << 20
 )
 
-// NewReplayer creates a Redis Streams replayer.
+// NewReplayer creates a Redis Streams replayer. NewReplayer panics when client
+// is nil or when more than one config is passed. The caller owns the client.
 func NewReplayer(client StreamClient, cfg ...ReplayerConfig) *Replayer {
+	if isNilClient(client) {
+		panic("sse/redis: nil replayer client")
+	}
+	if len(cfg) > 1 {
+		panic("sse/redis: at most one replayer config is accepted")
+	}
 	c := DefaultReplayerConfig
-	if len(cfg) > 0 {
+	if len(cfg) == 1 {
 		user := cfg[0]
 		if user.StreamKey != "" {
 			c.StreamKey = user.StreamKey
@@ -272,25 +285,24 @@ func (r *Replayer) Store(event zsse.Event) zsse.Event {
 // Replay sends every event after afterID to send in stream order, up to the
 // newest entry present when Replay starts. Events appended while Replay runs
 // are not chased: a busy stream would otherwise keep moving the end of the
-// replay and delay live delivery indefinitely. An empty or invalid afterID
-// replays from the beginning of the stream; an invalid ID is also reported
-// through OnError. When Topic is configured, entries tagged with another topic
-// are skipped. Stream history is read in bounded pages so a reconnect does not
-// load the whole retained stream into memory at once.
+// replay and delay live delivery indefinitely. An empty afterID replays from
+// the beginning of the stream. An invalid afterID, or one older than retained
+// history when Redis reports deleted entries, returns an error instead of
+// silently skipping a gap. When Topic is configured, entries tagged with
+// another topic are skipped. Stream history is read in bounded pages so a
+// reconnect does not load the whole retained stream into memory at once.
 func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, error) {
+	if err := r.ValidateReplayID(afterID); err != nil {
+		return 0, err
+	}
+	if err := r.checkReplayGap(afterID); err != nil {
+		return 0, err
+	}
+
 	start := "-"
 	firstPage := true
 	if afterID != "" {
-		if _, ok := parseStreamID(afterID); ok {
-			start = afterID
-		} else {
-			// A stale or foreign Last-Event-ID should not fail the
-			// connection; replay the retained history instead.
-			r.report(fmt.Errorf(
-				"sse/redis: invalid Last-Event-ID %q; replaying from the beginning",
-				afterID,
-			))
-		}
+		start = afterID
 	}
 
 	tail, err := r.replayTail()
@@ -302,9 +314,10 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 	}
 
 	count := 0
+	pageSize := r.pageSize()
 	for {
 		ctx, cancel := r.operationContext()
-		messages, err := r.client.XRangeN(ctx, r.key, start, tail, replayPageSize).Result()
+		messages, err := r.client.XRangeN(ctx, r.key, start, tail, pageSize).Result()
 		cancel()
 		if err != nil {
 			r.incReplayErrors()
@@ -315,7 +328,7 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 		}
 
 		for i, msg := range messages {
-			if firstPage && msg.ID == afterID {
+			if firstPage && sameStreamID(msg.ID, afterID) {
 				continue
 			}
 			// XRANGE starts inclusively, so a later page repeats the ID the
@@ -361,13 +374,99 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 			r.incReplayed()
 		}
 
-		if len(messages) < replayPageSize || messages[len(messages)-1].ID == tail {
+		if len(messages) < int(pageSize) || messages[len(messages)-1].ID == tail {
 			break
 		}
 		start = messages[len(messages)-1].ID
 		firstPage = false
 	}
 	return count, nil
+}
+
+// ValidateReplayID reports whether afterID is a valid Redis Stream ID. It
+// implements zsse.ReplayIDValidator, so core WithReplay can reject an invalid
+// ID before committing the SSE response.
+func (r *Replayer) ValidateReplayID(afterID string) error {
+	if afterID == "" {
+		return nil
+	}
+	if _, ok := parseStreamID(afterID); !ok {
+		return fmt.Errorf("sse/redis: invalid Last-Event-ID %q", afterID)
+	}
+	return nil
+}
+
+// preflightReplay validates afterID and checks retained history before the
+// broadcaster creates the SSE response.
+func (r *Replayer) preflightReplay(afterID string) error {
+	if err := r.ValidateReplayID(afterID); err != nil {
+		return err
+	}
+	return r.checkReplayGap(afterID)
+}
+
+// xinfoStreamer is implemented by Redis clients that can report stream
+// metadata. It is optional so custom StreamClient implementations keep working.
+type xinfoStreamer interface {
+	XInfoStream(ctx context.Context, key string) *redis.XInfoStreamCmd
+}
+
+// checkReplayGap returns an error when afterID is older than the oldest entry
+// that may have been trimmed. Redis 7 and later report the maximum deleted
+// entry ID; older servers cannot distinguish trimmed entries from a time gap,
+// so the check is skipped there. Errors from the optional metadata lookup are
+// ignored and left to the replay itself.
+func (r *Replayer) checkReplayGap(afterID string) error {
+	if afterID == "" {
+		return nil
+	}
+	after, ok := parseStreamID(afterID)
+	if !ok || after.ms == 0 {
+		return nil
+	}
+	info, ok := r.client.(xinfoStreamer)
+	if !ok {
+		return nil
+	}
+
+	ctx, cancel := r.operationContext()
+	defer cancel()
+	stream, err := info.XInfoStream(ctx, r.key).Result()
+	if err != nil {
+		return nil
+	}
+	if !replayGap(after, stream.MaxDeletedEntryID) {
+		return nil
+	}
+	return fmt.Errorf(
+		"sse/redis: Last-Event-ID %q is older than retained history (entries through %q were removed)",
+		afterID, stream.MaxDeletedEntryID,
+	)
+}
+
+// replayGap reports whether entries after afterID may have been trimmed.
+func replayGap(after streamID, maxDeleted string) bool {
+	deleted, ok := parseStreamID(maxDeleted)
+	if !ok {
+		return false
+	}
+	return after.before(deleted)
+}
+
+// pageSize bounds a replay page by entry count and by estimated payload size.
+// A large MaxEventBytes reduces the entry count so one page stays near
+// replayPageBytes.
+func (r *Replayer) pageSize() int64 {
+	size := int64(replayPageSize)
+	if r.maxEventBytes > 0 {
+		if n := int64(replayPageBytes / r.maxEventBytes); n < size {
+			size = n
+		}
+	}
+	if size < 1 {
+		size = 1
+	}
+	return size
 }
 
 // replayTail returns the ID of the newest retained stream entry, or "" when

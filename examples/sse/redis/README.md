@@ -51,3 +51,20 @@ curl -N -H 'Last-Event-ID: <id-from-a-previous-event>' localhost:8080/events
 
 The example shares one metrics registry between the app and the broadcaster and
 replayer, so `http://localhost:9090/metrics` exposes their counters and gauges.
+
+## Sharing Redis and ordering
+
+Channels and the stream default to the `zerohttp:sse:` namespace. Set
+`ChannelPrefix` (or `NoPrefix`) and `StreamKey` so applications sharing a Redis
+instance do not collide.
+
+Topics are trusted identifiers. If a topic comes from a request, authorize it
+before subscribing or publishing, and include a tenant identifier in the topic
+or use a per-tenant prefix.
+
+Replay is ordered by Redis Stream ID. Pub/Sub delivery across publishers has no
+total order guarantee, so live events can arrive in a different order than the
+same events replayed from the stream.
+
+`MaxLen` is stream-wide. Topic-scoped replayers that share one stream can evict
+each other's entries when one topic is busy.

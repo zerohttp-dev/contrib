@@ -14,32 +14,49 @@
 // are retried in the background with backoff while local subscribers remain.
 // Publish operations are
 // bounded by PublishTimeout, and events above MaxEventBytes are dropped before
-// they are delivered locally or published. If the Pub/Sub channel closes
-// unexpectedly, the error is reported through OnError and remote delivery
-// stops; go-redis reconnects transient failures on its own. Close closes local
+// they are delivered locally or published. A separate dispatcher bounds how
+// long a slow local write can delay the Pub/Sub reader; when its queue is full,
+// messages are dropped and reported through OnError. If the Pub/Sub channel
+// closes unexpectedly, the error is reported through OnError and remote
+// delivery stops; go-redis reconnects transient failures on its own. WaitReady
+// reports when Redis confirms the initial subscription. Close closes local
 // connections, is safe to call from OnError or hub callbacks, and does not wait
 // for the subscriber goroutine to exit.
+//
+// ChannelPrefix defaults to "zerohttp:sse:" and namespaces an application on a
+// shared Redis instance; NoPrefix disables it. Topics are trusted identifiers:
+// they are used verbatim as Redis channel suffixes. Do not derive a topic from
+// untrusted input without authorizing it first, and include a tenant identifier
+// in the topic or a per-tenant prefix when topics span tenants.
 //
 // Replayer stores events in a Redis Stream so a reconnecting client can replay
 // events after its Last-Event-ID. Pub/Sub is lossy, so store an event before
 // broadcasting it when replay is required. Broadcaster.WithReplay subscribes
-// before replaying, buffers live events during catch-up within configured
-// global and per-connection limits, and skips IDs that were already replayed,
-// including when they arrive through Pub/Sub after replay finishes. Redis
-// stream IDs are deduplicated by high-water mark; other replay IDs use a
-// bounded recent window whose size is set by MaxReplayDedupIDs. Replay ends at
-// the newest stream entry present when it starts, so events appended during
-// replay are delivered live instead of extending catch-up. An invalid
-// Last-Event-ID replays from the beginning
-// and is reported through OnError. ReplayerConfig.Topic tags stored
-// events and filters Replay, so multiple topic-scoped replayers can share one
-// stream; WithReplay rejects a topic-scoped replayer whose topic is not one of
-// the live subscription topics. Stream operations are bounded by
-// OperationTimeout, replay history is
-// read in bounded pages, and oversized
-// events are rejected at Store time and skipped during Replay. When
-// WriteTimeout is positive, the ResponseWriter must support write deadlines;
-// wrappers around the standard writer must implement Unwrap to expose them.
+// and waits for Redis to confirm the subscription before replaying, buffers
+// live events during catch-up within configured global and per-connection
+// limits, and skips IDs that were already replayed, including when they arrive
+// through Pub/Sub after replay finishes. Redis stream IDs are deduplicated by
+// high-water mark; other replay IDs use a bounded recent window whose size is
+// set by MaxReplayDedupIDs. Replay ends at the newest stream entry present when
+// it starts, so events appended during replay are delivered live instead of
+// extending catch-up. An invalid Last-Event-ID returns an error before the SSE
+// response is committed. When Redis reports a maximum deleted entry ID (Redis
+// 7 and later), a Last-Event-ID older than retained history also returns an
+// error instead of silently skipping the gap. MaxConcurrentReplays bounds the
+// number of simultaneous replays.
+//
+// Replay is ordered by Redis Stream ID. Pub/Sub delivery has no total order
+// across publishers, so live events may arrive in a different order than a
+// replay of the same events. ReplayerConfig.Topic tags stored events and
+// filters Replay, so multiple topic-scoped replayers can share one stream;
+// WithReplay rejects a topic-scoped replayer whose topic is not one of the live
+// subscription topics. MaxLen is stream-wide: when topic-scoped replayers share
+// a stream, a busy topic can evict another topic's entries. Stream operations
+// are bounded by OperationTimeout, replay history is read in bounded pages,
+// and oversized events are rejected at Store time and skipped during Replay.
+// When WriteTimeout is positive, the ResponseWriter must support write
+// deadlines; wrappers around the standard writer must implement Unwrap to
+// expose them.
 //
 // Broadcaster and Replayer expose counters through Stats. Config.Metrics
 // mirrors them into a zerohttp metrics registry; the Broadcaster also reports

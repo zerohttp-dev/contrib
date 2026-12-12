@@ -101,6 +101,22 @@ func publishUntilDelivered(t *testing.T, pub *Broadcaster, sub *Broadcaster, rec
 	t.Fatalf("timed out waiting for %q on topic %q", marker, topic)
 }
 
+// storeUntilID retries Store until the cluster routes the XADD to a writable
+// master. During failover the slot map can briefly point at a dead node.
+func storeUntilID(t *testing.T, r *Replayer, marker string) zsse.Event {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		stored := r.Store(zsse.Event{Name: "news", Data: []byte(marker)})
+		if stored.ID != "" {
+			return stored
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("Store did not return an ID for %q", marker)
+	return zsse.Event{}
+}
+
 func TestIntegration_BroadcasterSingleNode(t *testing.T) {
 	clientA := newIntegrationClient(t)
 	clientB := newIntegrationClient(t)
@@ -285,6 +301,41 @@ func TestIntegration_ReplayerCluster(t *testing.T) {
 	}
 }
 
+func TestIntegration_ReplayerGap(t *testing.T) {
+	client := newIntegrationClusterClient(t)
+	key := integrationKey("cluster-gap")
+	t.Cleanup(func() { _ = client.Del(context.Background(), key).Err() })
+
+	r := NewReplayer(client, ReplayerConfig{StreamKey: key, MaxLen: -1})
+	first := storeUntilID(t, r, "one")
+	storeUntilID(t, r, "two")
+	storeUntilID(t, r, "three")
+
+	// Keep only the newest entry so the first two are trimmed.
+	if err := client.XTrimMaxLen(context.Background(), key, 1).Err(); err != nil {
+		t.Fatalf("XTRIM: %v", err)
+	}
+	info, err := client.XInfoStream(context.Background(), key).Result()
+	if err != nil {
+		t.Fatalf("XINFO STREAM: %v", err)
+	}
+	if info.MaxDeletedEntryID == "" {
+		t.Skip("server does not report max-deleted-entry-id")
+	}
+
+	var replayed int
+	_, err = r.Replay(first.ID, func(zsse.Event) error {
+		replayed++
+		return nil
+	})
+	if err == nil {
+		t.Fatalf("Replay replayed %d events across a trimmed gap, want an error", replayed)
+	}
+	if !strings.Contains(err.Error(), "older than retained history") {
+		t.Fatalf("Replay error = %v, want retained-history gap", err)
+	}
+}
+
 type clusterNodeInfo struct {
 	id       string
 	addr     string
@@ -426,6 +477,30 @@ func TestIntegration_ClusterMultiNode(t *testing.T) {
 		t.Fatalf("master %s is not reachable: %v", master.addr, err)
 	}
 
+	// Create the library objects before the failure so the test exercises
+	// recovery of existing broadcasters and replayers, not just a fresh
+	// cluster client after the topology has settled.
+	prefix := integrationKey("cluster-failover") + ":"
+	pub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "pub", prefix)
+	sub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "sub", prefix)
+	conn, rec := newTestConnection(t)
+	sub.Register(context.Background(), conn)
+	sub.Subscribe(context.Background(), conn, "news")
+	publishUntilDelivered(t, pub, sub, rec, "news", "before-failover")
+
+	streamKey := integrationKey("cluster-failover-events")
+	replayer := NewReplayer(newIntegrationClusterClient(t), ReplayerConfig{
+		StreamKey: streamKey,
+		MaxLen:    -1,
+	})
+	t.Cleanup(func() { _ = client.Del(context.Background(), streamKey).Err() })
+	first := storeUntilID(t, replayer, "before-failover")
+	if count, err := replayer.Replay("", func(zsse.Event) error { return nil }); err != nil {
+		t.Fatalf("Replay before failover: %v", err)
+	} else if count != 1 {
+		t.Fatalf("Replay before failover returned %d events, want 1", count)
+	}
+
 	// SHUTDOWN does not reply; the connection error is expected.
 	_ = masterClient.Do(context.Background(), "SHUTDOWN", "NOSAVE").Err()
 
@@ -455,12 +530,23 @@ func TestIntegration_ClusterMultiNode(t *testing.T) {
 		return err == nil && strings.Contains(info, "cluster_state:ok")
 	}, "cluster to recover after failover")
 
-	prefix := integrationKey("cluster-failover") + ":"
-	pub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "pub", prefix)
-	sub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "sub", prefix)
-	conn, rec := newTestConnection(t)
-	sub.Register(context.Background(), conn)
-	sub.Subscribe(context.Background(), conn, "news")
-
 	publishUntilDelivered(t, pub, sub, rec, "news", "after-failover")
+
+	second := storeUntilID(t, replayer, "after-failover")
+	if second.ID == first.ID {
+		t.Fatalf("Store after failover reused ID %q", first.ID)
+	}
+	waitFor(t, 30*time.Second, func() bool {
+		count, err := replayer.Replay("", func(zsse.Event) error { return nil })
+		return err == nil && count >= 1
+	}, "existing replayer to recover after failover")
+
+	// A broadcaster created after recovery must also work.
+	freshPrefix := integrationKey("cluster-failover-fresh") + ":"
+	freshPub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "fresh-pub", freshPrefix)
+	freshSub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "fresh-sub", freshPrefix)
+	freshConn, freshRec := newTestConnection(t)
+	freshSub.Register(context.Background(), freshConn)
+	freshSub.Subscribe(context.Background(), freshConn, "news")
+	publishUntilDelivered(t, freshPub, freshSub, freshRec, "news", "after-failover-fresh")
 }
