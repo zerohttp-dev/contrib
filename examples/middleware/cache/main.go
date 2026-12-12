@@ -43,7 +43,7 @@ func main() {
 			"message":   "This response is cached in Redis with ETag support",
 			"hits":      1,
 		}
-		return zh.R.JSON(w, http.StatusOK, data)
+		return zh.Render.JSON(w, http.StatusOK, data)
 	}),
 		zcache.New(zcache.Config{
 			CacheControl: "public, max-age=30",
@@ -64,7 +64,7 @@ func main() {
 			"email":     fmt.Sprintf("user%s@example.com", userID),
 			"fetchedAt": time.Now().Format(time.RFC3339),
 		}
-		return zh.R.JSON(w, http.StatusOK, data)
+		return zh.Render.JSON(w, http.StatusOK, data)
 	}),
 		zcache.New(zcache.Config{
 			CacheControl: "private, max-age=60",
@@ -78,7 +78,7 @@ func main() {
 	// Live/health endpoint - never cached
 	// Demonstrates excluded paths (or you could just not apply the middleware)
 	app.GET("/api/live", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusOK, map[string]string{
+		return zh.Render.JSON(w, http.StatusOK, map[string]string{
 			"status":    "ok",
 			"timestamp": time.Now().Format(time.RFC3339Nano),
 		})
@@ -89,7 +89,7 @@ func main() {
 	// Static content - aggressively cached in Redis
 	// Demonstrates long-term caching with immutable directive
 	app.GET("/api/config", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusOK, map[string]any{
+		return zh.Render.JSON(w, http.StatusOK, map[string]any{
 			"version":     "1.0.0",
 			"features":    []string{"cache", "etag", "ratelimit"},
 			"maintenance": false,
@@ -113,7 +113,7 @@ func main() {
 <p>This page is cached for 2 minutes.</p>
 </body>
 </html>`, time.Now().Format(time.RFC3339))
-		return zh.R.HTML(w, http.StatusOK, html)
+		return zh.Render.HTML(w, http.StatusOK, html)
 	}),
 		zcache.New(zcache.Config{
 			CacheControl: "public, max-age=120",
@@ -124,7 +124,7 @@ func main() {
 
 	// Stats endpoint - demonstrates short-term caching with Redis
 	app.GET("/api/stats", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusOK, map[string]any{
+		return zh.Render.JSON(w, http.StatusOK, map[string]any{
 			"requests":    12345,
 			"cacheHits":   9876,
 			"cacheMisses": 2469,

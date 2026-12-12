@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -336,7 +337,7 @@ func TestStorage_Lock(t *testing.T) {
 		s := New(client, Config{KeyPrefix: "myapp:"})
 
 		_, _, _ = s.Lock(ctx, "mykey", 30*time.Second)
-		zhtest.AssertEqual(t, "myapp:mykey:lock", capturedKey)
+		zhtest.AssertEqual(t, "myapp:lock:"+hashKey("mykey"), capturedKey)
 	})
 }
 
@@ -399,7 +400,7 @@ func TestStorage_Unlock(t *testing.T) {
 
 		_ = s.Unlock(ctx, "mykey", "token-123")
 		zhtest.AssertLen(t, capturedKeys, 1)
-		zhtest.AssertEqual(t, "myapp:mykey:lock", capturedKeys[0])
+		zhtest.AssertEqual(t, "myapp:lock:"+hashKey("mykey"), capturedKeys[0])
 		zhtest.AssertLen(t, capturedArgs, 1)
 		zhtest.AssertEqual(t, "token-123", capturedArgs[0])
 	})
@@ -558,29 +559,17 @@ func TestStorage_TTL(t *testing.T) {
 }
 
 func TestStorage_Close(t *testing.T) {
-	t.Run("successful close", func(t *testing.T) {
-		client := &mockRedisClient{
-			closeFunc: func() error {
-				return nil
-			},
-		}
-		s := New(client)
+	closed := false
+	client := &mockRedisClient{
+		closeFunc: func() error {
+			closed = true
+			return errors.New("connection error")
+		},
+	}
+	s := New(client)
 
-		err := s.Close()
-		zhtest.AssertNoError(t, err)
-	})
-
-	t.Run("close error", func(t *testing.T) {
-		client := &mockRedisClient{
-			closeFunc: func() error {
-				return errors.New("connection error")
-			},
-		}
-		s := New(client)
-
-		err := s.Close()
-		zhtest.AssertError(t, err)
-	})
+	zhtest.AssertNoError(t, s.Close())
+	zhtest.AssertFalse(t, closed)
 }
 
 func TestStorage_InterfaceCompliance(t *testing.T) {
@@ -618,12 +607,78 @@ func TestStorage_makeLockKey(t *testing.T) {
 	t.Run("without prefix", func(t *testing.T) {
 		s := New(&mockRedisClient{})
 		key := s.makeLockKey("mykey")
-		zhtest.AssertEqual(t, "mykey:lock", key)
+		zhtest.AssertEqual(t, "lock:"+hashKey("mykey"), key)
 	})
 
 	t.Run("with prefix", func(t *testing.T) {
 		s := New(&mockRedisClient{}, Config{KeyPrefix: "app:"})
 		key := s.makeLockKey("mykey")
-		zhtest.AssertEqual(t, "app:mykey:lock", key)
+		zhtest.AssertEqual(t, "app:lock:"+hashKey("mykey"), key)
 	})
+
+	t.Run("reserved namespace", func(t *testing.T) {
+		s := New(&mockRedisClient{})
+		zhtest.AssertNotEqual(t, s.makeKey("mykey"), s.makeLockKey("mykey"))
+		zhtest.AssertTrue(t, strings.HasPrefix(s.makeLockKey("mykey"), lockKeyPrefix))
+	})
+}
+
+func TestStorage_DefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	zhtest.AssertEqual(t, defaultLockTTL, cfg.LockTTL)
+	zhtest.AssertEqual(t, defaultMaxKeyLength, cfg.MaxKeyLength)
+	zhtest.AssertEqual(t, "", cfg.KeyPrefix)
+}
+
+func TestStorage_NewValidation(t *testing.T) {
+	zhtest.AssertPanicContains(t, func() { New(nil) }, "nil client")
+	zhtest.AssertPanicContains(t, func() {
+		New(&mockRedisClient{}, Config{}, Config{})
+	}, "at most one config")
+	zhtest.AssertPanicContains(t, func() {
+		New(&mockRedisClient{}, Config{LockTTL: -time.Second})
+	}, "LockTTL")
+	zhtest.AssertPanicContains(t, func() {
+		New(&mockRedisClient{}, Config{MaxKeyLength: 10})
+	}, "MaxKeyLength")
+}
+
+func TestStorage_SetTTL(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("negative ttl", func(t *testing.T) {
+		s := New(&mockRedisClient{})
+		err := s.Set(ctx, "key", []byte("value"), -time.Second)
+		zhtest.AssertError(t, err)
+	})
+
+	t.Run("zero ttl persists", func(t *testing.T) {
+		var captured time.Duration
+		client := &mockRedisClient{
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
+				captured = expiration
+				return redis.NewStatusCmd(ctx, "SET", key, value)
+			},
+		}
+		s := New(client)
+
+		zhtest.AssertNoError(t, s.Set(ctx, "key", []byte("value"), 0))
+		zhtest.AssertEqual(t, time.Duration(0), captured)
+	})
+}
+
+func TestStorage_KeyLengthCap(t *testing.T) {
+	longKey := strings.Repeat("a", 100)
+	s := New(&mockRedisClient{}, Config{MaxKeyLength: minKeyLength})
+
+	key := s.makeKey(longKey)
+	zhtest.AssertTrue(t, len(key) <= minKeyLength)
+	zhtest.AssertEqual(t, key, s.makeKey(longKey))
+	zhtest.AssertNotEqual(t, key, s.makeKey(longKey+"b"))
+}
+
+func TestStorage_JoinPrefix(t *testing.T) {
+	zhtest.AssertEqual(t, "key", joinPrefix("", "key"))
+	zhtest.AssertEqual(t, "app:key", joinPrefix("app", "key"))
+	zhtest.AssertEqual(t, "app:key", joinPrefix("app:", "key"))
 }

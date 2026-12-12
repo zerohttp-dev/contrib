@@ -91,13 +91,13 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 			Password string `json:"password"`
 		}
 
-		if err := zh.B.JSON(r.Body, &req); err != nil {
-			return zh.R.JSON(w, http.StatusBadRequest, zh.M{"error": "invalid request"})
+		if err := zh.Bind.JSON(r.Body, &req); err != nil {
+			return zh.Render.JSON(w, http.StatusBadRequest, zh.M{"error": "invalid request"})
 		}
 
 		// Demo credentials
 		if req.Username != "alice" || req.Password != "secret" {
-			return zh.R.JSON(w, http.StatusUnauthorized, zh.M{"error": "invalid credentials"})
+			return zh.Render.JSON(w, http.StatusUnauthorized, zh.M{"error": "invalid credentials"})
 		}
 
 		// Generate a session ID that links access and refresh tokens
@@ -111,15 +111,15 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 
 		accessToken, err := zjwtauth.GenerateAccessToken(r, claims, cfg)
 		if err != nil {
-			return zh.R.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
+			return zh.Render.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
 		}
 
 		refreshToken, err := zjwtauth.GenerateRefreshToken(r, claims, cfg)
 		if err != nil {
-			return zh.R.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
+			return zh.Render.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
 		}
 
-		return zh.R.JSON(w, http.StatusOK, zh.M{
+		return zh.Render.JSON(w, http.StatusOK, zh.M{
 			"access_token":  accessToken,
 			"refresh_token": refreshToken,
 			"token_type":    "Bearer",
@@ -131,7 +131,7 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 func profileHandler(w http.ResponseWriter, r *http.Request) error {
 	jwtClaims := zjwtauth.GetClaims(r)
 
-	return zh.R.JSON(w, http.StatusOK, zh.M{
+	return zh.Render.JSON(w, http.StatusOK, zh.M{
 		"subject": jwtClaims.Subject(),
 		"scopes":  jwtClaims.Scopes(),
 		"message": "Hello from lestrrat-go/jwx v3 JWT auth",

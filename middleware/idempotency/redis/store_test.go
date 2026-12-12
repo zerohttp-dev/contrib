@@ -3,6 +3,7 @@ package idempotency
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestNewStore_Defaults(t *testing.T) {
 	store := New(client)
 
 	zhtest.AssertNotNil(t, store)
-	zhtest.AssertEqual(t, "", store.keyPrefix)
+	zhtest.AssertEqual(t, defaultKeyPrefix, store.keyPrefix)
 	zhtest.AssertEqual(t, 30*time.Second, store.lockTTL)
 }
 
@@ -278,7 +279,7 @@ func TestStore_NoPrefix(t *testing.T) {
 	mr, client := setupTestRedis(t)
 	defer mr.Close()
 
-	store := New(client)
+	store := New(client, Config{NoPrefix: true})
 	ctx := context.Background()
 
 	record := idempotency.Record{
@@ -362,14 +363,73 @@ func TestStore_ConcurrentLocks(t *testing.T) {
 	zhtest.AssertTrue(t, acquired)
 }
 
+func TestStore_DefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	zhtest.AssertEqual(t, defaultKeyPrefix, cfg.KeyPrefix)
+	zhtest.AssertEqual(t, defaultLockTTL, cfg.LockTTL)
+	zhtest.AssertEqual(t, defaultMaxKeyLength, cfg.MaxKeyLength)
+}
+
+func TestStore_NewValidation(t *testing.T) {
+	_, client := setupTestRedis(t)
+
+	zhtest.AssertPanicContains(t, func() { New(nil) }, "nil client")
+	zhtest.AssertPanicContains(t, func() {
+		New(client, Config{}, Config{})
+	}, "at most one config")
+	zhtest.AssertPanicContains(t, func() {
+		New(client, Config{LockTTL: -time.Second})
+	}, "LockTTL")
+	zhtest.AssertPanicContains(t, func() {
+		New(client, Config{MaxKeyLength: 10})
+	}, "MaxKeyLength")
+}
+
+func TestStore_SetTTL(t *testing.T) {
+	mr, client := setupTestRedis(t)
+	defer mr.Close()
+
+	store := New(client, Config{KeyPrefix: "idemp"})
+	ctx := context.Background()
+
+	err := store.Set(ctx, "negative", idempotency.Record{}, -time.Second)
+	zhtest.AssertError(t, err)
+
+	err = store.Set(ctx, "zero", idempotency.Record{}, 0)
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertTrue(t, mr.Exists("idemp:zero"))
+	zhtest.AssertEqual(t, time.Duration(0), mr.TTL("idemp:zero"))
+}
+
+func TestStore_KeyLengthCap(t *testing.T) {
+	_, client := setupTestRedis(t)
+	store := New(client, Config{MaxKeyLength: minKeyLength})
+
+	longKey := strings.Repeat("a", 100)
+	key := store.makeKey(longKey)
+	zhtest.AssertTrue(t, len(key) <= minKeyLength)
+	zhtest.AssertEqual(t, key, store.makeKey(longKey))
+	zhtest.AssertNotEqual(t, key, store.makeKey(longKey+"b"))
+}
+
+func TestStore_LockKeyNamespace(t *testing.T) {
+	_, client := setupTestRedis(t)
+	store := New(client)
+
+	zhtest.AssertNotEqual(t, store.makeKey("mykey"), store.makeLockKey("mykey"))
+	zhtest.AssertTrue(t, strings.HasPrefix(store.makeLockKey("mykey"), defaultKeyPrefix+lockKeyPrefix))
+}
+
 func TestStore_Close(t *testing.T) {
 	mr, client := setupTestRedis(t)
 	defer mr.Close()
 
 	store := New(client, Config{KeyPrefix: "idemp"})
+	ctx := context.Background()
 
-	err := store.Close()
-	zhtest.AssertNoError(t, err)
+	zhtest.AssertNoError(t, store.Close())
+	// The store does not own the client, so the client must still work.
+	zhtest.AssertNoError(t, store.Set(ctx, "after-close", idempotency.Record{}, time.Hour))
 }
 
 func TestStore_CrossSchemaWithCoreCodec(t *testing.T) {

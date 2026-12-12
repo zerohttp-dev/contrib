@@ -32,7 +32,7 @@ func main() {
 	app.POST("/payments", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		// Process payment...
 		log.Println("Processing payment...")
-		return zh.R.JSON(w, http.StatusCreated, zh.M{
+		return zh.Render.JSON(w, http.StatusCreated, zh.M{
 			"status":  "success",
 			"message": "Payment processed",
 		})
