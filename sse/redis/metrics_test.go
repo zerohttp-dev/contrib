@@ -16,7 +16,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 )
 
-func metricCounterValue(t *testing.T, reg metrics.Registry, name string, want map[string]string) uint64 {
+func metricCounterValue(t *testing.T, reg metrics.Registry, name string, want map[string]string) float64 {
 	t.Helper()
 	for _, family := range reg.Gather() {
 		if family.Name != name {
@@ -69,7 +69,7 @@ func TestBroadcaster_Metrics(t *testing.T) {
 	labels := map[string]string{"instance": "metrics"}
 	b.Broadcast(context.Background(), zsse.Event{Data: []byte("ok")})
 	if got := metricCounterValue(t, reg, metricPublished, labels); got != 1 {
-		t.Fatalf("%s = %d, want 1", metricPublished, got)
+		t.Fatalf("%s = %v, want 1", metricPublished, got)
 	}
 
 	// A second instance on the same registry keeps its own labeled series.
@@ -80,10 +80,10 @@ func TestBroadcaster_Metrics(t *testing.T) {
 	waitForSubscribers(t, mr, other.channel(""), 2)
 	other.Broadcast(context.Background(), zsse.Event{Data: []byte("other")})
 	if got := metricCounterValue(t, reg, metricPublished, map[string]string{"instance": "other"}); got != 1 {
-		t.Fatalf("%s for other = %d, want 1", metricPublished, got)
+		t.Fatalf("%s for other = %v, want 1", metricPublished, got)
 	}
 	if got := metricCounterValue(t, reg, metricPublished, labels); got != 1 {
-		t.Fatalf("%s for metrics = %d, want 1 after other broadcast", metricPublished, got)
+		t.Fatalf("%s for metrics = %v, want 1 after other broadcast", metricPublished, got)
 	}
 
 	if err := client.Publish(context.Background(), b.channel(""), "not-json").Err(); err != nil {
@@ -93,7 +93,7 @@ func TestBroadcaster_Metrics(t *testing.T) {
 		return b.Stats().DecodeErrors == 1
 	}, "decode error to be recorded")
 	if got := metricCounterValue(t, reg, metricDecodeErrors, labels); got != 1 {
-		t.Fatalf("%s = %d, want 1", metricDecodeErrors, got)
+		t.Fatalf("%s = %v, want 1", metricDecodeErrors, got)
 	}
 }
 
@@ -163,7 +163,7 @@ func TestBroadcaster_Metrics_ReplayOverflow(t *testing.T) {
 		t.Fatalf("Stats().ReplayOverflows = %d, want 1", got)
 	}
 	if got := metricCounterValue(t, reg, metricReplayOverflows, labels); got != 1 {
-		t.Fatalf("%s = %d, want 1", metricReplayOverflows, got)
+		t.Fatalf("%s = %v, want 1", metricReplayOverflows, got)
 	}
 	if got := metricGaugeValue(t, reg, metricReplayBuffer, labels); got != 0 {
 		t.Fatalf("%s = %v, want 0 after cleanup", metricReplayBuffer, got)
@@ -182,20 +182,20 @@ func TestReplayer_Metrics(t *testing.T) {
 	first := r.Store(zsse.Event{Data: []byte("one")})
 	r.Store(zsse.Event{Data: []byte("two")})
 	if got := metricCounterValue(t, reg, metricStored, labels); got != 2 {
-		t.Fatalf("%s = %d, want 2", metricStored, got)
+		t.Fatalf("%s = %v, want 2", metricStored, got)
 	}
 
 	if _, err := r.Replay("", func(zsse.Event) error { return nil }); err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
 	if got := metricCounterValue(t, reg, metricReplayed, labels); got != 2 {
-		t.Fatalf("%s = %d, want 2", metricReplayed, got)
+		t.Fatalf("%s = %v, want 2", metricReplayed, got)
 	}
 
 	if _, err := r.Replay(first.ID, func(zsse.Event) error { return nil }); err != nil {
 		t.Fatalf("Replay after ID: %v", err)
 	}
 	if got := metricCounterValue(t, reg, metricReplayed, labels); got != 3 {
-		t.Fatalf("%s = %d, want 3", metricReplayed, got)
+		t.Fatalf("%s = %v, want 3", metricReplayed, got)
 	}
 }
