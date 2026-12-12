@@ -46,7 +46,7 @@ func main() {
 		remaining := w.Header().Get("RateLimit-Remaining")
 		reset := w.Header().Get("RateLimit-Reset")
 
-		return zh.R.JSON(w, http.StatusOK, zh.M{
+		return zh.Render.JSON(w, http.StatusOK, zh.M{
 			"message":   "Hello with Redis rate limiting!",
 			"limit":     limit,
 			"remaining": remaining,

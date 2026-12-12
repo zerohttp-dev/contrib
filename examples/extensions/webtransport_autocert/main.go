@@ -60,7 +60,7 @@ func main() {
 	// Serve the HTML client
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Add("Alt-Svc", `h3=":443"; ma=86400`)
-		return zh.R.File(w, r, "static/index.html")
+		return zh.Render.File(w, r, "static/index.html")
 	}))
 
 	// WebTransport endpoint - register CONNECT handler

@@ -23,11 +23,11 @@ func main() {
 	app := zh.New(zh.Config{Tracer: ztracer.Config{TracerField: tracerImpl}})
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusOK, map[string]string{"message": "Hello!"})
+		return zh.Render.JSON(w, http.StatusOK, map[string]string{"message": "Hello!"})
 	}))
 
 	app.GET("/error", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusInternalServerError, map[string]string{"error": "Oops"})
+		return zh.Render.JSON(w, http.StatusInternalServerError, map[string]string{"error": "Oops"})
 	}))
 
 	log.Fatal(app.Start(ctx))
