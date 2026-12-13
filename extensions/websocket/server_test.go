@@ -72,7 +72,7 @@ func TestUpgrader_Upgrade(t *testing.T) {
 
 	// Connect with WebSocket client
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the WebSocket connection owns the response
 	zhtest.AssertNoError(t, err)
 	defer func() { _ = ws.Close() }()
 
@@ -111,7 +111,7 @@ func TestUpgrader_Upgrade_Error(t *testing.T) {
 
 	// Try to connect with WebSocket client - should fail
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	_, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	_, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the dial failed, there is no connection to own
 	zhtest.AssertError(t, err)
 }
 
@@ -139,7 +139,7 @@ func TestConn_ReadWrite(t *testing.T) {
 
 	// Connect
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the WebSocket connection owns the response
 	zhtest.AssertNoError(t, err)
 	defer func() { _ = ws.Close() }()
 
@@ -175,7 +175,7 @@ func TestConn_RemoteAddr(t *testing.T) {
 	// Connect
 	wg.Add(1)
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the WebSocket connection owns the response
 	zhtest.AssertNoError(t, err)
 	defer func() { _ = ws.Close() }()
 
@@ -211,7 +211,7 @@ func TestConn_Close(t *testing.T) {
 	// Connect and immediately close
 	wg.Add(1)
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the WebSocket connection owns the response
 	zhtest.AssertNoError(t, err)
 	_ = ws.Close()
 
@@ -221,7 +221,7 @@ func TestConn_Close(t *testing.T) {
 
 // dialTestServer upgrades the request and runs handle before closing the
 // connection. It returns the server and the connected client.
-func dialTestServer(t *testing.T, handle func(*Conn, *http.Request)) (*httptest.Server, *websocket.Conn) {
+func dialTestServer(t *testing.T, handle func(*Conn, *http.Request)) *websocket.Conn {
 	t.Helper()
 	upgrader := NewUpgrader(&websocket.Upgrader{
 		CheckOrigin: func(*http.Request) bool { return true },
@@ -238,10 +238,10 @@ func dialTestServer(t *testing.T, handle func(*Conn, *http.Request)) (*httptest.
 	t.Cleanup(srv.Close)
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil) //nolint:bodyclose // the WebSocket connection owns the response //nolint:bodyclose // the WebSocket connection owns the response
 	zhtest.AssertNoError(t, err)
 	t.Cleanup(func() { _ = ws.Close() })
-	return srv, ws
+	return ws
 }
 
 func TestConn_ReadMessage_CanceledContext(t *testing.T) {
@@ -310,7 +310,7 @@ func TestConn_WriteMessage_Context(t *testing.T) {
 
 func TestUpgrader_DefaultReadLimit(t *testing.T) {
 	result := make(chan error, 1)
-	_, ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
+	ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
 		_, _, err := conn.ReadMessage(r.Context())
 		result <- err
 	})
@@ -330,7 +330,7 @@ func TestUpgrader_DefaultReadLimit(t *testing.T) {
 
 func TestConn_SetReadLimit(t *testing.T) {
 	result := make(chan error, 1)
-	_, ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
+	ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
 		conn.SetReadLimit(4)
 		_, _, err := conn.ReadMessage(r.Context())
 		result <- err
@@ -384,7 +384,7 @@ func TestConn_SetWriteDeadline(t *testing.T) {
 
 func TestConn_ReadMessage_TranslatesCloseError(t *testing.T) {
 	result := make(chan error, 1)
-	_, ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
+	ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
 		_, _, err := conn.ReadMessage(r.Context())
 		result <- err
 	})

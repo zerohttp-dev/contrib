@@ -276,7 +276,7 @@ func writeTestCertFiles(t *testing.T) (certFile, keyFile string) {
 	zhtest.AssertNoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{
 		Type:  "CERTIFICATE",
 		Bytes: der,
-	}), 0o644))
+	}), 0o600))
 	zhtest.AssertNoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: keyDER,
