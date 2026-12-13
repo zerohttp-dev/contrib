@@ -80,8 +80,10 @@ type Config struct {
 	// KeyPrefix is prepended to all keys. A separator is inserted when the
 	// prefix does not already end with a colon. Optional.
 	KeyPrefix string
-	// LockTTL is the default TTL for distributed locks. Defaults to 30 seconds.
-	// Negative values are rejected.
+	// LockTTL is the default TTL for distributed locks. Leases are not
+	// renewed. A holder that runs longer than the TTL can overlap with another
+	// holder, so set the TTL above the longest expected hold time. Negative
+	// values are rejected. Default: 30 seconds.
 	LockTTL time.Duration
 	// MaxKeyLength is the maximum length of a Redis key. Longer keys are
 	// replaced by a SHA-256 digest. Defaults to 512. Redis maxmemory-policy,
@@ -240,8 +242,10 @@ func (s *Storage) Claim(ctx context.Context, key string, val []byte, ttl time.Du
 }
 
 // Lock acquires an exclusive lease for the given key using Redis SET NX. It
-// stores a unique token as the lock value and returns that token to the caller.
-// A non-positive ttl uses the configured LockTTL (default 30 seconds).
+// stores a unique token as the lock value and returns that token to the caller. A non-positive ttl uses the configured LockTTL (default 30 seconds).
+// The lease is fixed and is not renewed, so an operation that runs longer than
+// the TTL can overlap with a new holder; choose a TTL above the longest
+// expected operation.
 // This implements the storage.Locker interface.
 func (s *Storage) Lock(ctx context.Context, key string, ttl time.Duration) (storage.LockToken, bool, error) {
 	if ttl <= 0 {
@@ -272,6 +276,8 @@ func (s *Storage) Lock(ctx context.Context, key string, ttl time.Duration) (stor
 // Unlock releases the lease for the given key only if token matches the value
 // stored by Lock. It returns storage.ErrLockNotHeld when the token is stale,
 // for example after the TTL expired and another caller acquired the lock.
+// Compare-and-delete keeps a stale holder from releasing a newer lease; it
+// does not prevent the overlap that a missing lease renewal allows.
 // This implements the storage.Locker interface.
 func (s *Storage) Unlock(ctx context.Context, key string, token storage.LockToken) error {
 	lockKey := s.makeLockKey(key)

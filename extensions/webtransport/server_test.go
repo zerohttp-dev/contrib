@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 	"go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
@@ -96,6 +97,52 @@ func TestListenAndServeTLS_MissingCertificateFiles(t *testing.T) {
 	err := s.ListenAndServeTLS("does-not-exist.pem", "does-not-exist-key.pem")
 	zhtest.AssertError(t, err)
 	zhtest.AssertErrorContains(t, err, "no such file")
+}
+
+func TestEnsureH3ALPN(t *testing.T) {
+	h3Server := newH3Server(":8443")
+	s := New(h3Server)
+
+	s.ensureH3ALPN()
+	zhtest.AssertEqual(t, []string{http3.NextProtoH3}, h3Server.TLSConfig.NextProtos)
+
+	h3Server.TLSConfig.NextProtos = []string{"custom"}
+	s.ensureH3ALPN()
+	zhtest.AssertEqual(t, []string{http3.NextProtoH3, "custom"}, h3Server.TLSConfig.NextProtos)
+
+	// Repeated calls are idempotent.
+	s.ensureH3ALPN()
+	zhtest.AssertEqual(t, []string{http3.NextProtoH3, "custom"}, h3Server.TLSConfig.NextProtos)
+}
+
+func TestListenAndServeTLS_NegotiatesH3ALPN(t *testing.T) {
+	certFile, keyFile := writeTestCertFiles(t)
+	addr := freeUDPAddr(t)
+	s := New(newH3Server(addr))
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServeTLS(certFile, keyFile) }()
+
+	// Wait until the server is reachable over HTTP/3.
+	client := newHTTP3Client(t)
+	getUntilOK(t, client, "https://"+addr+"/")
+
+	// A client that offers h3 must negotiate h3. Without the ALPN token the
+	// server completes the handshake with an empty negotiated protocol.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, addr, &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // test client
+		NextProtos:         []string{http3.NextProtoH3},
+	}, &quic.Config{})
+	if err != nil {
+		t.Fatalf("QUIC dial: %v", err)
+	}
+	got := conn.ConnectionState().TLS.NegotiatedProtocol
+	_ = conn.CloseWithError(0, "")
+	zhtest.AssertEqual(t, http3.NextProtoH3, got)
+
+	closeAndWait(t, s, done)
 }
 
 func TestServer_ImplementsInterfaces(t *testing.T) {

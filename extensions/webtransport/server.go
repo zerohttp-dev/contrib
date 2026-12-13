@@ -3,6 +3,7 @@ package webtransport
 
 import (
 	"crypto/tls"
+	"slices"
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
@@ -37,15 +38,46 @@ func New(h3Server *http3.Server) *Server {
 	}
 }
 
+// ListenAndServe starts the WebTransport server using its existing TLS
+// config. The config's NextProtos is set to the HTTP/3 ALPN token when it does
+// not already contain it, so a client that offers no ALPN cannot complete the
+// handshake.
+func (s *Server) ListenAndServe() error {
+	s.ensureH3ALPN()
+	return s.Server.ListenAndServe()
+}
+
 // ListenAndServeTLS starts the WebTransport server with the provided certificate and key.
 //
 // When no certificate files are given, the server is started with its existing
-// TLSConfig, which must already contain a certificate source.
+// TLSConfig, which must already contain a certificate source. In both cases the
+// HTTP/3 ALPN token is added to the TLS config, because webtransport-go builds
+// an empty config otherwise and would accept a client that offers no ALPN.
 func (s *Server) ListenAndServeTLS(certFile, keyFile string) error {
 	if certFile == "" && keyFile == "" {
 		return s.ListenAndServe()
 	}
+	s.ensureH3ALPN()
 	return s.Server.ListenAndServeTLS(certFile, keyFile)
+}
+
+// ensureH3ALPN adds the HTTP/3 ALPN token to the server's TLS config. An empty
+// NextProtos list accepts a client that offers no application protocol.
+func (s *Server) ensureH3ALPN() {
+	if s.H3 == nil {
+		return
+	}
+	if s.H3.TLSConfig == nil {
+		s.H3.TLSConfig = &tls.Config{NextProtos: []string{http3.NextProtoH3}}
+		return
+	}
+	if slices.Contains(s.H3.TLSConfig.NextProtos, http3.NextProtoH3) {
+		return
+	}
+	s.H3.TLSConfig.NextProtos = append(
+		[]string{http3.NextProtoH3},
+		s.H3.TLSConfig.NextProtos...,
+	)
 }
 
 // Close stops the WebTransport server, terminates open sessions, and closes
@@ -92,7 +124,7 @@ func (s *Server) ListenAndServeTLSWithAutocert(manager zautocert.Manager) error 
 	if s.H3.TLSConfig == nil {
 		s.H3.TLSConfig = &tls.Config{
 			GetCertificate: manager.GetCertificate,
-			NextProtos:     []string{"h3"},
+			NextProtos:     []string{http3.NextProtoH3},
 		}
 	}
 	return s.ListenAndServe()

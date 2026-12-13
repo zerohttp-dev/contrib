@@ -63,6 +63,18 @@ type ReplayerConfig struct {
 	// default; a negative value disables the limit. Default: 1 MiB.
 	MaxEventBytes int
 
+	// MaxReplayEvents bounds the number of events one Replay call sends. A
+	// replay that needs more fails instead of streaming unbounded history to a
+	// client. Zero uses the default; a negative value disables the limit.
+	// Default: 10000.
+	MaxReplayEvents int
+
+	// MaxReplayBytes bounds the total encoded event bytes one Replay call
+	// sends. The limit is checked before each event, so a replay that needs
+	// more fails instead of streaming unbounded history. Zero uses the
+	// default; a negative value disables the limit. Default: 8 MiB.
+	MaxReplayBytes int
+
 	// Metrics, if set, receives the same counters exposed by Stats. Use
 	// app.Metrics() or metrics.Config.Registry to share the application's
 	// registry.
@@ -75,6 +87,8 @@ var DefaultReplayerConfig = ReplayerConfig{
 	MaxLen:           1000,
 	OperationTimeout: 5 * time.Second,
 	MaxEventBytes:    1 << 20,
+	MaxReplayEvents:  10000,
+	MaxReplayBytes:   8 << 20,
 }
 
 // ReplayerStats is a snapshot of Replayer counters. Counters are cumulative
@@ -151,6 +165,8 @@ type Replayer struct {
 	onError          func(error)
 	operationTimeout time.Duration
 	maxEventBytes    int
+	maxReplayEvents  int
+	maxReplayBytes   int
 	stats            replayerStats
 	metrics          *replayerMetrics
 }
@@ -214,6 +230,12 @@ func NewReplayer(client StreamClient, cfg ...ReplayerConfig) *Replayer {
 		if user.MaxEventBytes != 0 {
 			c.MaxEventBytes = user.MaxEventBytes
 		}
+		if user.MaxReplayEvents != 0 {
+			c.MaxReplayEvents = user.MaxReplayEvents
+		}
+		if user.MaxReplayBytes != 0 {
+			c.MaxReplayBytes = user.MaxReplayBytes
+		}
 		if user.Metrics != nil {
 			c.Metrics = user.Metrics
 		}
@@ -226,6 +248,8 @@ func NewReplayer(client StreamClient, cfg ...ReplayerConfig) *Replayer {
 		onError:          c.OnError,
 		operationTimeout: c.OperationTimeout,
 		maxEventBytes:    c.MaxEventBytes,
+		maxReplayEvents:  c.MaxReplayEvents,
+		maxReplayBytes:   c.MaxReplayBytes,
 		metrics:          newReplayerMetrics(c.Metrics, c.StreamKey, c.Topic),
 	}
 }
@@ -290,7 +314,9 @@ func (r *Replayer) Store(event zsse.Event) zsse.Event {
 // history when Redis reports enough stream metadata, returns an error instead
 // of silently skipping a gap. When Topic is configured, entries tagged with
 // another topic are skipped. Stream history is read in bounded pages so a
-// reconnect does not load the whole retained stream into memory at once.
+// reconnect does not load the whole retained stream into memory at once, and
+// MaxReplayEvents and MaxReplayBytes bound the total replay so a full-history
+// request cannot stream unbounded work.
 func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, error) {
 	if err := r.ValidateReplayID(afterID); err != nil {
 		return 0, err
@@ -314,6 +340,7 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 	}
 
 	count := 0
+	sentBytes := 0
 	pageSize := r.pageSize()
 	for {
 		ctx, cancel := r.operationContext()
@@ -358,6 +385,18 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 				))
 				continue
 			}
+			if r.maxReplayEvents > 0 && count >= r.maxReplayEvents {
+				return count, fmt.Errorf(
+					"sse/redis: replay exceeds MaxReplayEvents %d",
+					r.maxReplayEvents,
+				)
+			}
+			if r.maxReplayBytes > 0 && sentBytes+len(raw) > r.maxReplayBytes {
+				return count, fmt.Errorf(
+					"sse/redis: replay exceeds MaxReplayBytes %d",
+					r.maxReplayBytes,
+				)
+			}
 
 			var event zsse.Event
 			if err := json.Unmarshal([]byte(raw), &event); err != nil {
@@ -371,6 +410,7 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 				return count, err
 			}
 			count++
+			sentBytes += len(raw)
 			r.incReplayed()
 		}
 

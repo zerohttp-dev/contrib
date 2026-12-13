@@ -3,8 +3,11 @@ package websocket
 import (
 	"context"
 	"errors"
+	"io"
+	"math"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -15,8 +18,9 @@ import (
 const closeTimeout = time.Second
 
 // DefaultReadLimit is the maximum size in bytes of a message accepted by
-// connections created through Upgrader. Call SetReadLimit on the connection to
-// change it, including to zero to disable the check.
+// connections created through Upgrader, measured after decompression. Call
+// SetReadLimit on the connection to change it, including to zero to disable
+// the check.
 const DefaultReadLimit = 1 << 20 // 1 MiB
 
 // Upgrader wraps gorilla/websocket to implement websocket.Upgrader
@@ -38,13 +42,15 @@ func (m *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (zwebsocket.C
 	if err != nil {
 		return nil, err
 	}
-	conn.SetReadLimit(DefaultReadLimit)
-	return &Conn{conn: conn}, nil
+	c := &Conn{conn: conn}
+	c.SetReadLimit(DefaultReadLimit)
+	return c, nil
 }
 
 // Conn wraps gorilla/websocket.Conn to implement websocket.Connection
 type Conn struct {
-	conn *websocket.Conn
+	conn      *websocket.Conn
+	readLimit atomic.Int64
 }
 
 // ReadMessage reads the next message, honoring ctx's deadline and
@@ -65,11 +71,50 @@ func (c *Conn) ReadMessage(ctx context.Context) (zwebsocket.MessageType, []byte,
 	})
 	defer stop()
 
-	messageType, data, err := c.conn.ReadMessage()
+	messageType, reader, err := c.conn.NextReader()
 	if err != nil {
 		return 0, nil, contextOrCloseError(ctx, err)
 	}
+	// gorilla applies the read limit to the wire bytes before inflating a
+	// compressed message. Bound the decompressed size too, so permessage-deflate
+	// cannot expand a small frame into a large allocation.
+	data, err := readMessage(reader, c.readLimit.Load())
+	if err != nil {
+		if errors.Is(err, websocket.ErrReadLimit) {
+			c.closeTooBig()
+		}
+		return 0, nil, contextOrCloseError(ctx, err)
+	}
 	return zwebsocket.MessageType(messageType), data, nil
+}
+
+// readMessage reads one message, bounding its decompressed size. A non-positive
+// limit disables the bound.
+func readMessage(r io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 || limit == math.MaxInt64 {
+		return io.ReadAll(r)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, websocket.ErrReadLimit
+	}
+	return data, nil
+}
+
+// closeTooBig sends a CloseMessageTooBig frame and closes the connection,
+// matching gorilla's behavior when the wire message exceeds the read limit.
+// ReadMessage uses it when the decompressed message exceeds the limit, which
+// gorilla's own check does not cover.
+func (c *Conn) closeTooBig() {
+	_ = c.conn.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseMessageTooBig, ""),
+		time.Now().Add(closeTimeout),
+	)
+	_ = c.conn.Close()
 }
 
 // WriteMessage writes a message, honoring ctx's deadline and cancellation.
@@ -95,10 +140,12 @@ func (c *Conn) WriteMessage(ctx context.Context, messageType zwebsocket.MessageT
 }
 
 // SetReadLimit sets the maximum size in bytes of a message read from the
-// peer. A larger message makes ReadMessage return a close error and closes
-// the connection. Connections created through Upgrader start with
-// DefaultReadLimit (1 MiB); a zero or negative limit disables the check.
+// peer, measured after decompression. A larger message makes ReadMessage send
+// a CloseMessageTooBig frame, close the connection, and return ErrReadLimit.
+// Connections created through Upgrader start with DefaultReadLimit (1 MiB); a
+// zero or negative limit disables the check.
 func (c *Conn) SetReadLimit(limit int64) {
+	c.readLimit.Store(limit)
 	c.conn.SetReadLimit(limit)
 }
 

@@ -35,6 +35,15 @@ func (r replayHook) Replay(afterID string, send func(zsse.Event) error) (int, er
 	return r.inner.Replay(afterID, send)
 }
 
+// ReplayTopic forwards the inner replayer's topic scope, so the broadcaster
+// scopes duplicate suppression the same way it would without the hook.
+func (r replayHook) ReplayTopic() string {
+	if scoped, ok := r.inner.(TopicReplayer); ok {
+		return scoped.ReplayTopic()
+	}
+	return ""
+}
+
 type failingReplayer struct {
 	err error
 }
@@ -276,7 +285,7 @@ func TestWithReplay_PerConnectionBufferOverflow(t *testing.T) {
 }
 
 func TestReplayTracker_Bounded(t *testing.T) {
-	tracker := newReplayTracker("100-0", defaultReplayDedupIDs)
+	tracker := newReplayTracker("100-0", defaultReplayDedupIDs, "")
 	for i := range 10000 {
 		tracker.record(fmt.Sprintf("%d-%d", 101+i, i))
 	}
@@ -290,7 +299,27 @@ func TestReplayTracker_Bounded(t *testing.T) {
 		t.Fatal("ID newer than the high-water mark was treated as a duplicate")
 	}
 
-	unordered := newReplayTracker("", defaultReplayDedupIDs)
+	scoped := newReplayTracker("100-0", defaultReplayDedupIDs, "news")
+	scoped.record("101-0")
+	if !scoped.duplicateTopic("news", "101-0") {
+		t.Fatal("replayed scoped ID was not deduplicated")
+	}
+	if scoped.duplicateTopic("sports", "50-0") {
+		t.Fatal("scoped tracker suppressed an ID from another topic")
+	}
+	if !scoped.duplicateTopic("news", "50-0") {
+		t.Fatal("scoped high-water mark did not cover an older replayed-topic ID")
+	}
+	// Without a topic, the resumed wrapper can only match exact replayed IDs;
+	// applying the scoped high-water mark there would drop other topics.
+	if scoped.duplicate("50-0") {
+		t.Fatal("topic-unknown duplicate check used the scoped high-water mark")
+	}
+	if !scoped.duplicate("101-0") {
+		t.Fatal("topic-unknown duplicate check did not match a replayed ID")
+	}
+
+	unordered := newReplayTracker("", defaultReplayDedupIDs, "")
 	for i := range defaultReplayDedupIDs + 100 {
 		unordered.record(fmt.Sprintf("id-%d", i))
 	}
@@ -304,7 +333,7 @@ func TestReplayTracker_Bounded(t *testing.T) {
 		t.Fatal("recent unordered ID was not deduplicated")
 	}
 
-	unlimited := newReplayTracker("", -1)
+	unlimited := newReplayTracker("", -1, "")
 	for i := range defaultReplayDedupIDs * 2 {
 		unlimited.record(fmt.Sprintf("id-%d", i))
 	}
@@ -568,5 +597,162 @@ func TestWithReplay_DeduplicatesRebroadcastAfterResume(t *testing.T) {
 	if len(sub.regWrappers) != 0 || len(sub.wrapperOrigins) != 0 {
 		t.Fatalf("wrapper mappings = %d/%d, want empty",
 			len(sub.regWrappers), len(sub.wrapperOrigins))
+	}
+}
+
+// sliceReplayer returns a fixed list of events, ignoring the afterID. It lets
+// tests exercise the broadcaster's replay budgets independently of the Redis
+// Replayer's own limits.
+type sliceReplayer struct {
+	events []zsse.Event
+}
+
+func (r sliceReplayer) Store(event zsse.Event) zsse.Event { return event }
+
+func (r sliceReplayer) Replay(_ string, send func(zsse.Event) error) (int, error) {
+	count := 0
+	for _, event := range r.events {
+		if err := send(event); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+func TestWithReplay_ReplayEventBudget(t *testing.T) {
+	mr := miniredis.RunT(t)
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{
+		InstanceID:      "budget",
+		MaxReplayEvents: 2,
+	})
+	replayer := sliceReplayer{events: []zsse.Event{
+		{ID: "1-0", Data: []byte("one")},
+		{ID: "2-0", Data: []byte("two")},
+		{ID: "3-0", Data: []byte("three")},
+	}}
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, "0-0")
+	rec := newSyncRecorder()
+
+	_, err := sub.WithReplay(rec, req, replayer)
+	if err == nil || !strings.Contains(err.Error(), "MaxReplayEvents") {
+		t.Fatalf("WithReplay error = %v, want MaxReplayEvents limit", err)
+	}
+	if got := strings.Count(rec.BodyString(), "data: "); got != 2 {
+		t.Fatalf("replayed events = %d, want 2\n%s", got, rec.BodyString())
+	}
+	if len(sub.conns) != 0 || len(sub.held) != 0 {
+		t.Fatalf("replay state was not cleaned up: conns=%v held=%v", sub.conns, sub.held)
+	}
+}
+
+func TestWithReplay_ReplayByteBudget(t *testing.T) {
+	mr := miniredis.RunT(t)
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{
+		InstanceID:                        "budget",
+		MaxReplayBufferBytesPerConnection: 400,
+	})
+	data := bytes.Repeat([]byte("x"), 200)
+	replayer := sliceReplayer{events: []zsse.Event{
+		{ID: "1-0", Data: data},
+		{ID: "2-0", Data: data},
+	}}
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, "0-0")
+	rec := newSyncRecorder()
+
+	_, err := sub.WithReplay(rec, req, replayer)
+	if err == nil || !strings.Contains(err.Error(), "MaxReplayBufferBytesPerConnection") {
+		t.Fatalf("WithReplay error = %v, want per-connection byte limit", err)
+	}
+	if got := strings.Count(rec.BodyString(), "data: "); got != 1 {
+		t.Fatalf("replayed events = %d, want 1 before the limit\n%s", got, rec.BodyString())
+	}
+}
+
+func TestWithReplay_ReplayGlobalByteBudget(t *testing.T) {
+	mr := miniredis.RunT(t)
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{
+		InstanceID:                        "budget",
+		MaxReplayBufferBytes:              400,
+		MaxReplayBufferBytesPerConnection: -1,
+	})
+	data := bytes.Repeat([]byte("x"), 200)
+	replayer := sliceReplayer{events: []zsse.Event{
+		{ID: "1-0", Data: data},
+		{ID: "2-0", Data: data},
+	}}
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, "0-0")
+	rec := newSyncRecorder()
+
+	_, err := sub.WithReplay(rec, req, replayer)
+	if err == nil || !strings.Contains(err.Error(), "MaxReplayBufferBytes") {
+		t.Fatalf("WithReplay error = %v, want global byte limit", err)
+	}
+	if sub.replayBytes != 0 {
+		t.Fatalf("global replay accounting = %d, want 0 after failure", sub.replayBytes)
+	}
+}
+
+func TestWithReplay_TopicScopedReplayKeepsOtherTopicLiveEvent(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := newTestRedisClient(t, mr.Addr())
+	news := NewReplayer(client, ReplayerConfig{StreamKey: "multi-topic", Topic: "news"})
+	sports := NewReplayer(client, ReplayerConfig{StreamKey: "multi-topic", Topic: "sports"})
+
+	seen := news.Store(zsse.Event{Data: []byte("seen")})
+	// The sports event has an older stream ID than the news event the replay
+	// is about to send, but the replay does not cover sports.
+	sportsEvent := sports.Store(zsse.Event{Data: []byte("sports-live")})
+	history := news.Store(zsse.Event{Data: []byte("history")})
+	sportsID, sportsOK := parseStreamID(sportsEvent.ID)
+	historyID, historyOK := parseStreamID(history.ID)
+	if !sportsOK || !historyOK || !historyID.after(sportsID) {
+		t.Fatalf("sports ID %q must precede history ID %q", sportsEvent.ID, history.ID)
+	}
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	pub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "pub"})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, seen.ID)
+	rec := newSyncRecorder()
+
+	hook := replayHook{inner: news, during: func() {
+		pub.BroadcastTo(context.Background(), "sports", sportsEvent)
+		waitFor(t, 2*time.Second, func() bool {
+			sub.mu.Lock()
+			defer sub.mu.Unlock()
+			var buffered int
+			for _, buf := range sub.held {
+				buffered += len(buf.events)
+			}
+			return buffered >= 1
+		}, "sports event buffered during replay")
+	}}
+
+	stream, err := sub.WithReplay(rec, req, hook, "news", "sports")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+	defer func() {
+		sub.Unregister(context.Background(), stream)
+		_ = stream.Close()
+	}()
+
+	body := rec.BodyString()
+	if got := strings.Count(body, "data: history"); got != 1 {
+		t.Fatalf("history delivered %d times, want 1\n%s", got, body)
+	}
+	if got := strings.Count(body, "data: sports-live"); got != 1 {
+		t.Fatalf("cross-topic live event delivered %d times, want 1\n%s", got, body)
+	}
+	if strings.Index(body, "data: history") > strings.Index(body, "data: sports-live") {
+		t.Fatalf("cross-topic event arrived before replayed history\n%s", body)
 	}
 }

@@ -69,8 +69,10 @@ type Config struct {
 	// prefixed, for example when the Redis client already selects a database.
 	NoPrefix bool
 
-	// LockTTL is the TTL for distributed locks. Negative values are rejected.
-	// Default: 30s.
+	// LockTTL is the TTL for distributed locks. Leases are not renewed, so a
+	// request handler that runs longer than the TTL can overlap with another
+	// instance processing the same key. Set the TTL above the longest expected
+	// handler duration. Negative values are rejected. Default: 30s.
 	LockTTL time.Duration
 
 	// MaxKeyLength is the maximum length of a Redis key. Longer keys are
@@ -234,7 +236,9 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 // Lock acquires an exclusive lease for the given key using Redis SET NX (set if
 // not exists). It stores a unique token as the lock value and returns that
 // token to the caller. The lease expires after the configured lockTTL to
-// prevent deadlocks.
+// prevent deadlocks. The lease is fixed and is not renewed, so a handler that
+// runs longer than lockTTL can overlap with another holder; choose a lockTTL
+// above the longest expected handler duration.
 func (s *Store) Lock(ctx context.Context, key string) (storage.LockToken, bool, error) {
 	token, err := newLockToken()
 	if err != nil {
@@ -260,6 +264,8 @@ func (s *Store) Lock(ctx context.Context, key string) (storage.LockToken, bool, 
 // Unlock releases the lease for the given key only if token matches the value
 // stored by Lock. It returns storage.ErrLockNotHeld when the token is stale,
 // for example after the TTL expired and another request acquired the lock.
+// Compare-and-delete keeps a stale holder from releasing a newer lease; it
+// does not prevent the overlap that a missing lease renewal allows.
 func (s *Store) Unlock(ctx context.Context, key string, token storage.LockToken) error {
 	lockKey := s.makeLockKey(key)
 	released, err := s.client.Eval(ctx, releaseLockScript, []string{lockKey}, string(token)).Int64()
