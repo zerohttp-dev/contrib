@@ -8,6 +8,7 @@
 //   - HTTP-01 challenge support
 //   - Certificate caching for persistence
 //   - Automatic renewal before expiration
+//   - Construction rejects a nil cache and an empty host whitelist
 //
 // Installation:
 //

@@ -11,11 +11,10 @@ import (
 )
 
 func main() {
-	gupgrader := &websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool {
-			return true // Allow all origins for demo
-		},
-	}
+	// CheckOrigin is left nil. gorilla/websocket then accepts same-origin
+	// requests only; do not override it to allow every origin unless the
+	// handler authenticates the connection independently.
+	gupgrader := &websocket.Upgrader{}
 
 	// Create zerohttp server with WebSocket support
 	// Disable built-in middlewares to avoid CSP blocking inline styles/scripts in the demo
@@ -47,6 +46,10 @@ func main() {
 				log.Printf("WebSocket close error: %v", err)
 			}
 		}()
+
+		// The adapter caps a message at DefaultReadLimit (1 MiB). Call
+		// SetReadLimit to change it for larger or smaller payloads.
+		ws.SetReadLimit(1 << 20)
 
 		clientAddr := ws.RemoteAddr().String()
 		log.Printf("WebSocket client connected: %s", clientAddr)

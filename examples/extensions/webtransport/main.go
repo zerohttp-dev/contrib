@@ -30,8 +30,10 @@ func main() {
 	// Create WebTransport server. The same instance must be handed to zerohttp
 	// and used for Upgrade: webtransport-go keeps the QUIC connection to
 	// session-manager mapping per server instance.
+	// CheckOrigin is left unset, so webtransport-go accepts same-origin
+	// requests only. Do not allow every origin unless the CONNECT handler
+	// authenticates the request independently.
 	wtServer := zcwt.New(h3)
-	wtServer.CheckOrigin = func(r *http.Request) bool { return true }
 
 	// Configure HTTP/3 server for WebTransport
 	webtransport.ConfigureHTTP3Server(h3)

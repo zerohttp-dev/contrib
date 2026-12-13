@@ -5,6 +5,8 @@ package autocert
 import (
 	"crypto/tls"
 	"net/http"
+	"slices"
+	"strings"
 
 	zautocert "go.zerohttp.dev/zerohttp/v2/extensions/autocert"
 	"golang.org/x/crypto/acme/autocert"
@@ -19,7 +21,24 @@ type Manager struct {
 }
 
 // New creates a new autocert manager adapter.
+//
+// It panics when cache is nil or hostnames is empty. Without a cache autocert
+// cannot persist certificates across restarts and re-issues them on every
+// start, which can hit the certificate authority's duplicate-certificate rate
+// limit. An empty host whitelist rejects every hostname.
 func New(cache autocert.Cache, hostnames []string) *Manager {
+	if cache == nil {
+		panic("autocert: cache cannot be nil")
+	}
+	if len(hostnames) == 0 {
+		panic("autocert: hostnames cannot be empty")
+	}
+	for _, hostname := range hostnames {
+		if strings.TrimSpace(hostname) == "" {
+			panic("autocert: hostnames cannot contain an empty hostname")
+		}
+	}
+	hostnames = slices.Clone(hostnames)
 	return &Manager{
 		Manager: &autocert.Manager{
 			Cache:      cache,

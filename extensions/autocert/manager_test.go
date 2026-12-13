@@ -53,11 +53,30 @@ func TestNew(t *testing.T) {
 }
 
 func TestNew_EmptyHostnames(t *testing.T) {
-	cache := newMockCache()
-	m := New(cache, []string{})
+	zhtest.AssertPanicContains(t, func() {
+		New(newMockCache(), []string{})
+	}, "hostnames cannot be empty")
+}
 
-	zhtest.AssertNotNil(t, m)
-	zhtest.AssertEqual(t, 0, len(m.hostnames))
+func TestNew_EmptyHostnameEntry(t *testing.T) {
+	zhtest.AssertPanicContains(t, func() {
+		New(newMockCache(), []string{"example.com", " "})
+	}, "empty hostname")
+}
+
+func TestNew_NilCache(t *testing.T) {
+	zhtest.AssertPanicContains(t, func() {
+		New(nil, []string{"example.com"})
+	}, "cache cannot be nil")
+}
+
+func TestNew_CopiesHostnames(t *testing.T) {
+	hostnames := []string{"example.com"}
+	m := New(newMockCache(), hostnames)
+
+	hostnames[0] = "changed.com"
+
+	zhtest.AssertEqual(t, "example.com", m.Hostnames()[0])
 }
 
 func TestHostnames(t *testing.T) {
