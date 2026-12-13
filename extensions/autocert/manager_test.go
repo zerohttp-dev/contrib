@@ -44,7 +44,7 @@ func TestNew(t *testing.T) {
 	m := New(cache, hostnames)
 
 	zhtest.AssertNotNil(t, m)
-	zhtest.AssertNotNil(t, m.Manager)
+	zhtest.AssertNotNil(t, m.manager)
 	zhtest.AssertEqual(t, len(hostnames), len(m.hostnames))
 
 	for i, h := range hostnames {

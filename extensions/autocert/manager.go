@@ -14,9 +14,11 @@ import (
 
 var _ zautocert.Manager = (*Manager)(nil)
 
-// Manager wraps autocert.Manager to implement zerohttp's AutocertManager interface.
+// Manager wraps autocert.Manager to implement zerohttp's AutocertManager
+// interface. The underlying manager is private so its cache and host policy
+// cannot be replaced after construction.
 type Manager struct {
-	*autocert.Manager
+	manager   *autocert.Manager
 	hostnames []string
 }
 
@@ -40,7 +42,7 @@ func New(cache autocert.Cache, hostnames []string) *Manager {
 	}
 	hostnames = slices.Clone(hostnames)
 	return &Manager{
-		Manager: &autocert.Manager{
+		manager: &autocert.Manager{
 			Cache:      cache,
 			Prompt:     autocert.AcceptTOS,
 			HostPolicy: autocert.HostWhitelist(hostnames...),
@@ -51,12 +53,12 @@ func New(cache autocert.Cache, hostnames []string) *Manager {
 
 // GetCertificate returns a TLS certificate for the given client hello.
 func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return m.Manager.GetCertificate(hello)
+	return m.manager.GetCertificate(hello)
 }
 
 // HTTPHandler wraps the given handler to handle ACME HTTP-01 challenges.
 func (m *Manager) HTTPHandler(fallback http.Handler) http.Handler {
-	return m.Manager.HTTPHandler(fallback)
+	return m.manager.HTTPHandler(fallback)
 }
 
 // Hostnames returns the list of hostnames configured for this manager.
