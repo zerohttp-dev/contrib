@@ -112,23 +112,32 @@ type Config struct {
 	MaxEventBytes int
 
 	// MaxReplayBufferBytes bounds the events buffered across all connections
-	// while Broadcaster.WithReplay catches up. Exceeding it fails that replay
-	// and closes the connection instead of growing memory without bound. Zero
-	// uses the default; a negative value disables the limit. Default: 8 MiB.
+	// while Broadcaster.WithReplay catches up, and the total bytes being
+	// replayed across concurrent connections. Exceeding it fails that replay
+	// and closes the connection instead of growing memory or replay work
+	// without bound. Zero uses the default; a negative value disables the
+	// limit. Default: 8 MiB.
 	MaxReplayBufferBytes int
 
 	// MaxReplayBufferBytesPerConnection bounds the events buffered for one
-	// connection during catch-up, so one slow client cannot consume the whole
-	// global budget. Zero uses the default; a negative value disables the
-	// limit. Default: 2 MiB.
+	// connection during catch-up and the total bytes one replay may send, so
+	// one slow or reconnecting client cannot consume the whole global budget.
+	// Zero uses the default; a negative value disables the limit.
+	// Default: 2 MiB.
 	MaxReplayBufferBytesPerConnection int
 
-	// MaxReplayDedupIDs bounds the number of non-stream replay IDs retained
-	// for duplicate suppression during catch-up. Redis Stream IDs and other
-	// numeric IDs are ordered and deduplicated with a high-water mark instead,
-	// so this limit only applies to custom IDs that cannot be ordered. Zero
-	// uses the default; a negative value retains every ID, using memory
-	// proportional to the number of replayed events. Default: 1024.
+	// MaxReplayEvents bounds the number of events one connection's replay may
+	// send, so a full-history replay is bounded even when the events are small.
+	// Zero uses the default; a negative value disables the limit.
+	// Default: 10000.
+	MaxReplayEvents int
+
+	// MaxReplayDedupIDs bounds the number of replay IDs retained for duplicate
+	// suppression when IDs cannot be ordered, and for every ID in a
+	// topic-scoped replay. Unscoped replays deduplicate ordered Redis Stream
+	// IDs with a high-water mark instead. Zero uses the default; a negative
+	// value retains every ID, using memory proportional to the number of
+	// replayed events. Default: 1024.
 	MaxReplayDedupIDs int
 
 	// WriteTimeout bounds local writes and replay catch-up writes. Zero uses
@@ -160,6 +169,7 @@ var DefaultConfig = Config{
 	MaxEventBytes:                     1 << 20,
 	MaxReplayBufferBytes:              8 << 20,
 	MaxReplayBufferBytesPerConnection: 2 << 20,
+	MaxReplayEvents:                   defaultMaxReplayEvents,
 	MaxReplayDedupIDs:                 defaultReplayDedupIDs,
 	WriteTimeout:                      zsse.DefaultWriteTimeout,
 }
@@ -292,6 +302,7 @@ type Broadcaster struct {
 	maxEventBytes                     int
 	maxReplayBufferBytes              int
 	maxReplayBufferBytesPerConnection int
+	maxReplayEvents                   int
 	maxReplayDedupIDs                 int
 	stats                             broadcasterStats
 	metrics                           *broadcasterMetrics
@@ -347,13 +358,25 @@ type Broadcaster struct {
 	heldCount         atomic.Int64
 	replayBufferBytes int
 
+	// replayBytes counts the bytes being sent by in-flight replays, guarding
+	// MaxReplayBufferBytes across concurrent connections. It is guarded by mu.
+	replayBytes int
+
 	closeOnce sync.Once
 }
 
 type heldBuffer struct {
-	events   []zsse.Event
+	events   []heldEvent
 	bytes    int
 	overflow bool
+}
+
+// heldEvent is a live event buffered while a connection catches up. It records
+// the topic so duplicate suppression can tell a replayed event apart from an
+// event on a topic the replay did not cover.
+type heldEvent struct {
+	topic string
+	event zsse.Event
 }
 
 // subConfirmKey identifies a pending subscription confirmation.
@@ -423,10 +446,19 @@ func subRetryBackoff(failures int) time.Duration {
 }
 
 // replayTracker drops replay duplicates without retaining every replayed ID.
-// Redis stream IDs and plain integers are ordered, so only the high-water mark
-// is needed. Non-ordered IDs fall back to a bounded recent set; a negative
-// limit retains every non-ordered ID.
+// Unscoped replays can order Redis Stream IDs and plain integers, so only the
+// high-water mark is needed. A topic-scoped replay keeps a high-water mark for
+// its own topic, used when a buffered event's topic is known, and also keeps
+// ordered IDs in a bounded recent set for deliveries whose topic cannot be
+// determined, such as through the resumed hub wrapper. The shared high-water
+// mark is never applied across topics, so live events on the connection's
+// other topics are not suppressed even though the replay did not cover them.
+// Non-ordered IDs always use the bounded set; a negative limit retains every
+// ID.
 type replayTracker struct {
+	// scope is the topic the replay was restricted to, or "" when the replay
+	// covers every topic.
+	scope    string
 	last     streamID
 	haveLast bool
 	exact    map[string]struct{}
@@ -439,10 +471,13 @@ type streamID struct {
 	seq uint64
 }
 
-const defaultReplayDedupIDs = 1024
+const (
+	defaultReplayDedupIDs  = 1024
+	defaultMaxReplayEvents = 10000
+)
 
-func newReplayTracker(lastID string, limit int) *replayTracker {
-	t := &replayTracker{limit: limit}
+func newReplayTracker(lastID string, limit int, scope string) *replayTracker {
+	t := &replayTracker{scope: scope, limit: limit}
 	t.record(lastID)
 	return t
 }
@@ -456,7 +491,12 @@ func (t *replayTracker) record(id string) {
 			t.last = sid
 		}
 		t.haveLast = true
-		return
+		if t.scope == "" {
+			return
+		}
+		// A scoped replay also keeps the ID in the bounded window: the resumed
+		// wrapper sees live deliveries without their topic, so it can only
+		// match replayed IDs exactly.
 	}
 	if t.exact == nil {
 		t.exact = make(map[string]struct{})
@@ -484,11 +524,29 @@ func (t *replayTracker) duplicate(id string) bool {
 	if id == "" {
 		return false
 	}
-	if sid, ok := parseStreamID(id); ok && t.haveLast {
+	if sid, ok := parseStreamID(id); ok && t.scope == "" && t.haveLast {
 		return sid.ms < t.last.ms || (sid.ms == t.last.ms && sid.seq <= t.last.seq)
 	}
 	_, ok := t.exact[id]
 	return ok
+}
+
+// duplicateTopic reports whether id was already replayed for topic. An event
+// on another topic was not part of a topic-scoped replay, so it cannot be a
+// duplicate even when its ID matches a replayed one. When the topic matches,
+// ordered IDs are compared against the replay's high-water mark, which may
+// cover more IDs than the bounded window still retains.
+func (t *replayTracker) duplicateTopic(topic, id string) bool {
+	if t.scope == "" {
+		return t.duplicate(id)
+	}
+	if topic != t.scope {
+		return false
+	}
+	if sid, ok := parseStreamID(id); ok && t.haveLast {
+		return sid.ms < t.last.ms || (sid.ms == t.last.ms && sid.seq <= t.last.seq)
+	}
+	return t.duplicate(id)
 }
 
 // sameStreamID reports whether a and b name the same stream entry, including
@@ -564,6 +622,9 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		if user.MaxReplayBufferBytesPerConnection != 0 {
 			c.MaxReplayBufferBytesPerConnection = user.MaxReplayBufferBytesPerConnection
 		}
+		if user.MaxReplayEvents != 0 {
+			c.MaxReplayEvents = user.MaxReplayEvents
+		}
 		if user.MaxReplayDedupIDs != 0 {
 			c.MaxReplayDedupIDs = user.MaxReplayDedupIDs
 		}
@@ -601,6 +662,7 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		maxEventBytes:                     c.MaxEventBytes,
 		maxReplayBufferBytes:              c.MaxReplayBufferBytes,
 		maxReplayBufferBytesPerConnection: c.MaxReplayBufferBytesPerConnection,
+		maxReplayEvents:                   c.MaxReplayEvents,
 		maxReplayDedupIDs:                 c.MaxReplayDedupIDs,
 		metrics:                           newBroadcasterMetrics(c.Metrics, c.InstanceID),
 		ready:                             make(chan struct{}),
@@ -1209,9 +1271,19 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 		return nil, err
 	}
 
-	replayed := newReplayTracker(lastID, b.maxReplayDedupIDs)
+	budget := &replayBudget{
+		maxEvents: b.maxReplayEvents,
+		maxBytes:  b.maxReplayBufferBytesPerConnection,
+		maxTotal:  b.maxReplayBufferBytes,
+	}
+	defer b.releaseReplayBytes(budget)
+
+	replayed := newReplayTracker(lastID, b.maxReplayDedupIDs, replayScope(replayer))
 	_, err = replayer.Replay(lastID, func(event zsse.Event) error {
 		if err := b.checkReplayEventSize(event); err != nil {
+			return err
+		}
+		if err := b.chargeReplay(budget, event); err != nil {
 			return err
 		}
 		replayed.record(event.ID)
@@ -1226,6 +1298,78 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 		return nil, fmt.Errorf("sse/redis: replay: %w", err)
 	}
 	return stream, nil
+}
+
+// replayScope returns the topic a replayer is scoped to, or "" when the replay
+// covers every topic.
+func replayScope(replayer zsse.Replayer) string {
+	if scoped, ok := replayer.(TopicReplayer); ok {
+		return scoped.ReplayTopic()
+	}
+	return ""
+}
+
+// replayBudget tracks the work one WithReplay call may perform. The byte
+// limits are the same ones that bound catch-up buffering: a replay may send at
+// most MaxReplayBufferBytesPerConnection itself and counts toward
+// MaxReplayBufferBytes across concurrent replays. MaxReplayEvents bounds the
+// event count independently, so a full-history replay of tiny events is also
+// bounded.
+type replayBudget struct {
+	maxEvents int
+	maxBytes  int
+	maxTotal  int
+
+	events int
+	bytes  int
+	total  int
+}
+
+// chargeReplay reserves room for event before it is sent, failing the replay
+// when a byte or event budget would be exceeded. It is called from the
+// replayer's send callback, so at most one event is over budget and never
+// reaches the client.
+func (b *Broadcaster) chargeReplay(budget *replayBudget, event zsse.Event) error {
+	if budget.maxEvents > 0 && budget.events >= budget.maxEvents {
+		return fmt.Errorf("sse/redis: replay exceeds MaxReplayEvents %d", budget.maxEvents)
+	}
+	cost := replayEventCost(event)
+	if budget.maxBytes > 0 && budget.bytes+cost > budget.maxBytes {
+		return fmt.Errorf(
+			"sse/redis: replay exceeds MaxReplayBufferBytesPerConnection %d",
+			budget.maxBytes,
+		)
+	}
+	if budget.maxTotal > 0 {
+		b.mu.Lock()
+		exceeded := b.replayBytes+cost > budget.maxTotal
+		if !exceeded {
+			b.replayBytes += cost
+		}
+		b.mu.Unlock()
+		if exceeded {
+			return fmt.Errorf(
+				"sse/redis: replay exceeds MaxReplayBufferBytes %d across connections",
+				budget.maxTotal,
+			)
+		}
+		budget.total += cost
+	}
+	budget.bytes += cost
+	budget.events++
+	return nil
+}
+
+// releaseReplayBytes returns the global replay budget reserved by a finished
+// replay. It is safe to call more than once.
+func (b *Broadcaster) releaseReplayBytes(budget *replayBudget) {
+	if budget.total == 0 {
+		return
+	}
+	b.mu.Lock()
+	b.replayBytes -= budget.total
+	budget.total = 0
+	b.mu.Unlock()
 }
 
 // holdForReplay registers and subscribes a connection without adding it to the
@@ -1332,11 +1476,11 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, conn zsse.Connect
 		b.mu.Unlock()
 		b.replayMu.Unlock()
 
-		for _, event := range batch {
-			if replayed.duplicate(event.ID) {
+		for _, held := range batch {
+			if replayed.duplicateTopic(held.topic, held.event.ID) {
 				continue
 			}
-			if err := b.sendDuringReplay(w, conn, event); err != nil {
+			if err := b.sendDuringReplay(w, conn, held.event); err != nil {
 				return err
 			}
 		}
@@ -1637,7 +1781,7 @@ func (b *Broadcaster) deliverLocal(ctx context.Context, topic string, event zsse
 				b.incReplayOverflow()
 				continue
 			}
-			buf.events = append(buf.events, event)
+			buf.events = append(buf.events, heldEvent{topic: topic, event: event})
 			buf.bytes += cost
 			b.replayBufferBytes += cost
 		}

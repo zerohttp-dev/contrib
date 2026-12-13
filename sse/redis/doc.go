@@ -35,15 +35,21 @@
 // and waits for Redis to confirm the subscription before replaying, buffers
 // live events during catch-up within configured global and per-connection
 // limits, and skips IDs that were already replayed, including when they arrive
-// through Pub/Sub after replay finishes. Redis stream IDs are deduplicated by
-// high-water mark; other replay IDs use a bounded recent window whose size is
-// set by MaxReplayDedupIDs. Replay ends at the newest stream entry present when
-// it starts, so events appended during replay are delivered live instead of
-// extending catch-up. An invalid Last-Event-ID returns an error before the SSE
-// response is committed. When Redis reports enough stream metadata (Redis 7
-// and later), a Last-Event-ID older than retained history also returns an
-// error instead of silently skipping the gap. MaxConcurrentReplays bounds the
-// number of simultaneous replays.
+// through Pub/Sub after replay finishes. Replay work is bounded per connection
+// and across concurrent connections by MaxReplayEvents and the replay buffer
+// byte limits, including full-history requests for Last-Event-ID 0-0. An
+// unscoped replay deduplicates ordered Redis stream IDs by high-water mark;
+// other IDs, and every ID in a topic-scoped replay, use a bounded recent
+// window whose size is set by MaxReplayDedupIDs. A topic-scoped replay never
+// suppresses events on another topic, so a live event that raced with the
+// replay is delivered even when its ID is older than replayed history. Replay
+// ends at the newest stream entry present when it starts, so events appended
+// during replay are delivered live instead of extending catch-up. An invalid
+// Last-Event-ID returns an error before the SSE response is committed. When
+// Redis reports enough stream metadata (Redis 7 and later), a Last-Event-ID
+// older than retained history also returns an error instead of silently
+// skipping the gap. MaxConcurrentReplays bounds the number of simultaneous
+// replays.
 //
 // Replay is ordered by Redis Stream ID. Pub/Sub delivery has no total order
 // across publishers, so live events may arrive in a different order than a
@@ -52,8 +58,9 @@
 // WithReplay rejects a topic-scoped replayer whose topic is not one of the live
 // subscription topics. MaxLen is stream-wide: when topic-scoped replayers share
 // a stream, a busy topic can evict another topic's entries. Stream operations
-// are bounded by OperationTimeout, replay history is read in bounded pages,
-// and oversized events are rejected at Store time and skipped during Replay.
+// are bounded by OperationTimeout, replay history is read in bounded pages and
+// capped by MaxReplayEvents and MaxReplayBytes, and oversized events are
+// rejected at Store time and skipped during Replay.
 // When WriteTimeout is positive, the ResponseWriter must support write
 // deadlines; wrappers around the standard writer must implement Unwrap to
 // expose them.

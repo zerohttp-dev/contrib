@@ -349,6 +349,54 @@ func TestConn_SetReadLimit(t *testing.T) {
 	zhtest.AssertTrue(t, zwebsocket.IsCloseError(err, zwebsocket.CloseMessageTooBig))
 }
 
+func TestConn_ReadMessage_BoundsDecompressedSize(t *testing.T) {
+	upgrader := NewUpgrader(&websocket.Upgrader{
+		CheckOrigin:       func(*http.Request) bool { return true },
+		EnableCompression: true,
+	})
+	result := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		zconn, err := upgrader.Upgrade(w, r)
+		if err != nil {
+			result <- err
+			return
+		}
+		conn := zconn.(*Conn)
+		defer func() { _ = conn.Close() }()
+
+		conn.SetReadLimit(1024)
+		_, _, err = conn.ReadMessage(r.Context())
+		result <- err
+	}))
+	defer srv.Close()
+
+	dialer := websocket.Dialer{EnableCompression: true}
+	ws, _, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil) //nolint:bodyclose // the WebSocket connection owns the response
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = ws.Close() }()
+
+	// The message compresses well below the wire limit but inflates past the
+	// message limit.
+	payload := bytes.Repeat([]byte("x"), 64<<10)
+	if err := ws.WriteMessage(websocket.TextMessage, payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, websocket.ErrReadLimit) {
+			t.Fatalf("ReadMessage error = %v, want websocket.ErrReadLimit", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadMessage did not return after the decompressed limit")
+	}
+
+	_, _, err = ws.ReadMessage()
+	zhtest.AssertTrue(t, zwebsocket.IsCloseError(err, zwebsocket.CloseMessageTooBig))
+}
+
 func TestConn_SetReadDeadlineInterruptsRead(t *testing.T) {
 	result := make(chan error, 1)
 	dialTestServer(t, func(conn *Conn, r *http.Request) {

@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -695,5 +696,67 @@ func TestReplayer_ReplayStopsAtSnapshotTail(t *testing.T) {
 	}
 	if count != 3 || strings.Join(got, ",") != "first,second,during" {
 		t.Fatalf("second replay = %v (count %d), want [first second during]", got, count)
+	}
+}
+
+func TestReplayer_ReplayEventLimit(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{MaxReplayEvents: 2})
+	r.Store(zsse.Event{Data: []byte("1")})
+	r.Store(zsse.Event{Data: []byte("2")})
+	r.Store(zsse.Event{Data: []byte("3")})
+
+	var sent int
+	count, err := r.Replay("", func(zsse.Event) error {
+		sent++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "MaxReplayEvents") {
+		t.Fatalf("Replay error = %v, want MaxReplayEvents limit", err)
+	}
+	if count != 2 || sent != 2 {
+		t.Fatalf("replayed %d events (%d sent), want 2", count, sent)
+	}
+}
+
+func TestReplayer_ReplayByteLimit(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{
+		MaxReplayEvents: -1,
+		MaxReplayBytes:  500,
+	})
+	data := bytes.Repeat([]byte("x"), 200)
+	r.Store(zsse.Event{Data: data})
+	r.Store(zsse.Event{Data: data})
+	r.Store(zsse.Event{Data: data})
+
+	var sent int
+	count, err := r.Replay("", func(zsse.Event) error {
+		sent++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "MaxReplayBytes") {
+		t.Fatalf("Replay error = %v, want MaxReplayBytes limit", err)
+	}
+	if count != 1 || sent != 1 {
+		t.Fatalf("replayed %d events (%d sent), want 1", count, sent)
+	}
+}
+
+func TestReplayer_ReplayLimitsDisabled(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{
+		MaxReplayEvents: -1,
+		MaxReplayBytes:  -1,
+	})
+	r.Store(zsse.Event{Data: []byte("1")})
+	r.Store(zsse.Event{Data: []byte("2")})
+
+	count, err := r.Replay("", func(zsse.Event) error { return nil })
+	if err != nil {
+		t.Fatalf("Replay with disabled limits: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("replayed %d events, want 2", count)
 	}
 }
