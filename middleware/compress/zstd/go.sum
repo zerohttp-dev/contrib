@@ -1,4 +1,4 @@
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
-go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.1 h1:xc4AnMotTua1aICPREkAkSgnr+U6q4D7aKW6PBVp3jQ=
-go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.1/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
+go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.3 h1:N2Ejiypyg9hDSRMZFc3tFKAve7gJLc2NPzZS1JkF31o=
+go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.3/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=

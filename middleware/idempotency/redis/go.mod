@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/redis/go-redis/v9 v9.24.1
-	go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.1
+	go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.3
 )
 
 require (
