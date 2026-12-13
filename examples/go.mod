@@ -19,6 +19,7 @@ require (
 	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0
 	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0
 	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0
 	go.zerohttp.dev/zerohttp/v2 v2.0.0
