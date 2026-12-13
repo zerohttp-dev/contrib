@@ -40,4 +40,4 @@
 // default KeySelector skips keys whose use or key_ops mark them for
 // encryption, and rejects a selected key whose alg conflicts with Config.
 // Algorithm.
-package jwtauth
+package jwx
