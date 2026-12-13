@@ -105,7 +105,7 @@ func TestDefaultKeySelector(t *testing.T) {
 		err = keySet.AddKey(key)
 		zhtest.AssertNoError(t, err)
 
-		result, err := defaultKeySelector(keySet, "")
+		result, err := defaultKeySelector(keySet, "", nil)
 		zhtest.AssertNoError(t, err)
 		zhtest.AssertEqual(t, key, result)
 	})
@@ -113,9 +113,9 @@ func TestDefaultKeySelector(t *testing.T) {
 	t.Run("returns error for empty key set", func(t *testing.T) {
 		emptySet := jwk.NewSet()
 
-		result, err := defaultKeySelector(emptySet, "")
+		result, err := defaultKeySelector(emptySet, "", nil)
 		zhtest.AssertError(t, err)
-		zhtest.AssertEqual(t, errNoKeys, err)
+		zhtest.AssertEqual(t, ErrNoKeys, err)
 		zhtest.AssertNil(t, result)
 	})
 
@@ -138,7 +138,7 @@ func TestDefaultKeySelector(t *testing.T) {
 		err = keySet.AddKey(key2)
 		zhtest.AssertNoError(t, err)
 
-		result, err := defaultKeySelector(keySet, "")
+		result, err := defaultKeySelector(keySet, "", nil)
 		zhtest.AssertNoError(t, err)
 		zhtest.AssertEqual(t, key1, result)
 	})
@@ -158,7 +158,7 @@ func TestDefaultKeySelector(t *testing.T) {
 		zhtest.AssertNoError(t, keySet.AddKey(key1))
 		zhtest.AssertNoError(t, keySet.AddKey(key2))
 
-		result, err := defaultKeySelector(keySet, "key2")
+		result, err := defaultKeySelector(keySet, "key2", nil)
 		zhtest.AssertNoError(t, err)
 		zhtest.AssertEqual(t, key2, result)
 	})
@@ -172,9 +172,9 @@ func TestDefaultKeySelector(t *testing.T) {
 		keySet := jwk.NewSet()
 		zhtest.AssertNoError(t, keySet.AddKey(key))
 
-		result, err := defaultKeySelector(keySet, "missing")
+		result, err := defaultKeySelector(keySet, "missing", nil)
 		zhtest.AssertError(t, err)
-		zhtest.AssertErrorIs(t, err, errKeyNotFound)
+		zhtest.AssertErrorIs(t, err, ErrKeyNotFound)
 		zhtest.AssertNil(t, result)
 	})
 }

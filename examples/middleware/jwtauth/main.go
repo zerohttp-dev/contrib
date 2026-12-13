@@ -46,8 +46,7 @@ func main() {
 	}
 
 	// Create TokenStore using lestrrat-go/jwx with Redis storage. Redis
-	// implements storage.Locker, so NewAtomicTokenStore makes refresh token
-	// rotation single-use.
+	// implements storage.Claimer, so refresh token consumption is atomic.
 	redisStorage := redisstorage.New(redisClient, redisstorage.Config{
 		KeyPrefix: "myapp:",
 	})
@@ -57,7 +56,10 @@ func main() {
 		Algorithm: jwa.HS256(),
 		Storage:   redisStorage,
 	}
-	tokenStore := jwxjwtauth.NewAtomicTokenStore(cfg)
+	tokenStore, err := jwxjwtauth.NewTokenStore(cfg)
+	if err != nil {
+		log.Fatalf("failed to create token store: %s", err)
+	}
 
 	jwtCfg := zjwtauth.Config{
 		Store:           tokenStore,

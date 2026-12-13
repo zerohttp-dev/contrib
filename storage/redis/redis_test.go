@@ -222,6 +222,81 @@ func TestStorage_Set(t *testing.T) {
 	})
 }
 
+func TestStorage_Claim(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("first claim wins", func(t *testing.T) {
+		client := &mockRedisClient{
+			setArgsFunc: func(ctx context.Context, key string, value any, args redis.SetArgs) *redis.StatusCmd {
+				cmd := redis.NewStatusCmd(ctx, "SET", key, value)
+				if args.Mode != "NX" {
+					cmd.SetErr(errors.New("expected NX mode"))
+					return cmd
+				}
+				cmd.SetVal("OK")
+				return cmd
+			},
+		}
+		s := New(client)
+
+		claimed, err := s.Claim(ctx, "mykey", []byte("1"), time.Minute)
+		zhtest.AssertNoError(t, err)
+		zhtest.AssertTrue(t, claimed)
+	})
+
+	t.Run("existing key is not claimed", func(t *testing.T) {
+		client := &mockRedisClient{
+			setArgsFunc: func(ctx context.Context, key string, value any, _ redis.SetArgs) *redis.StatusCmd {
+				cmd := redis.NewStatusCmd(ctx, "SET", key, value)
+				cmd.SetErr(redis.Nil)
+				return cmd
+			},
+		}
+		s := New(client)
+
+		claimed, err := s.Claim(ctx, "mykey", []byte("1"), time.Minute)
+		zhtest.AssertNoError(t, err)
+		zhtest.AssertFalse(t, claimed)
+	})
+
+	t.Run("redis error", func(t *testing.T) {
+		client := &mockRedisClient{
+			setArgsFunc: func(ctx context.Context, key string, value any, _ redis.SetArgs) *redis.StatusCmd {
+				cmd := redis.NewStatusCmd(ctx, "SET", key, value)
+				cmd.SetErr(errors.New("connection refused"))
+				return cmd
+			},
+		}
+		s := New(client)
+
+		_, err := s.Claim(ctx, "mykey", []byte("1"), time.Minute)
+		zhtest.AssertError(t, err)
+	})
+
+	t.Run("negative TTL", func(t *testing.T) {
+		s := New(&mockRedisClient{})
+
+		_, err := s.Claim(ctx, "mykey", []byte("1"), -time.Second)
+		zhtest.AssertErrorContains(t, err, "negative TTL")
+	})
+
+	t.Run("with prefix", func(t *testing.T) {
+		var capturedKey string
+		client := &mockRedisClient{
+			setArgsFunc: func(ctx context.Context, key string, value any, _ redis.SetArgs) *redis.StatusCmd {
+				capturedKey = key
+				cmd := redis.NewStatusCmd(ctx, "SET", key, value)
+				cmd.SetVal("OK")
+				return cmd
+			},
+		}
+		s := New(client, Config{KeyPrefix: "myapp:"})
+
+		_, _ = s.Claim(ctx, "mykey", []byte("1"), time.Minute)
+		zhtest.AssertEqual(t, "myapp:mykey", capturedKey)
+	})
+}
+
 func TestStorage_Delete(t *testing.T) {
 	ctx := context.Background()
 

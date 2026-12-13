@@ -1,6 +1,7 @@
 package jwtauth
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"time"
@@ -24,27 +25,45 @@ import (
 //	    KeySet:  keySet,       // From jwk.Fetch() or jwk.Import()
 //	    Storage: redisStorage, // See the package docs for the Redis adapter
 //	}
-//	store := jwtauth.NewTokenStore(cfg)
+//	store, err := jwtauth.NewTokenStore(cfg)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 type Config struct {
-	// KeySet is the JWK set used for token validation and signing.
-	// Required. Use jwk.Fetch() to load from a JWKS endpoint,
-	// or jwk.Import() to create from a raw key.
+	// KeySet is the JWK set used for token validation and signing. Required
+	// unless KeySetFunc is set. Use jwk.Import() for a static key, or
+	// KeySetFunc with a jwk.Cache for a JWKS endpoint.
 	//
-	// Example:
-	//   keySet, _ := jwk.Fetch(ctx, "https://auth.example.com/.well-known/jwks.json")
-	//   // or
-	//   key, _ := jwk.Import([]byte("secret"))
-	//   keySet := jwk.NewSet()
-	//   keySet.AddKey(key)
+	// A static jwk.Fetch() result is a snapshot: rotating or expiring keys are
+	// not picked up. For remote key sets, use KeySetFunc with jwk.Cache and an
+	// HTTP client that has a timeout, for example:
+	//
+	//	httpClient := &http.Client{Timeout: 10 * time.Second}
+	//	cache, _ := jwk.NewCache(ctx, httprc.NewClient(httprc.WithHTTPClient(httpClient)))
+	//	_ = cache.Register(ctx, jwksURL, jwk.WithHTTPClient(httpClient))
+	//	cfg.KeySetFunc = func(ctx context.Context) (jwk.Set, error) {
+	//	    return cache.Lookup(ctx, jwksURL)
+	//	}
+	//
+	// The exact jwk.Cache construction follows the jwx version in use.
 	KeySet jwk.Set
+
+	// KeySetFunc returns the JWK set used for validation and signing. It is
+	// called for each Validate and Generate, so a jwk.Cache can supply
+	// refreshed keys without recreating the store. When set, it takes
+	// precedence over KeySet and KeySet may be nil. The context passed to
+	// Validate is used; use a bounded context and an HTTP client timeout for
+	// remote key sets.
+	KeySetFunc func(ctx context.Context) (jwk.Set, error)
 
 	// Storage is the storage backend for token revocation.
 	// Required. Use redisstorage.New() for production, or any
 	// implementation of the storage.Storage interface (e.g. an in-memory
 	// stub for tests). The storage is wrapped internally by StorageAdapter.
 	//
-	// Use NewAtomicTokenStore for single-use refresh token rotation. It
-	// requires the storage to implement storage.Locker.
+	// Storage must implement storage.Claimer for atomic refresh token
+	// consumption. NewTokenStore returns jwtauth.ErrAtomicConsumeNotSupported
+	// when it does not.
 	Storage storage.Storage
 
 	// Algorithm specifies the JWT signing algorithm.
@@ -52,13 +71,12 @@ type Config struct {
 	// Common values: HS256, HS384, HS512, RS256, RS384, RS512, ES256, ES384, ES512, EdDSA
 	Algorithm jwa.SignatureAlgorithm
 
-	// Issuer is the expected issuer (iss claim).
-	// Only enforced when ValidateIssuer is true.
-	// Optional.
+	// Issuer is the expected issuer (iss claim). When set, tokens must carry
+	// this issuer unless DisableIssuerValidation is true. Optional.
 	Issuer string
 
-	// Audience is the expected audience (aud claim).
-	// Only enforced when ValidateAudience is true.
+	// Audience is the expected audience (aud claim). When set, tokens must
+	// include this audience unless DisableAudienceValidation is true.
 	// Optional.
 	Audience string
 
@@ -67,13 +85,26 @@ type Config struct {
 	// Default: [] (no required claims)
 	RequiredClaims []string
 
-	// ValidateIssuer enables issuer validation.
-	// Only applies if Issuer is set.
+	// ValidateIssuer is deprecated and ignored. Issuer validation is enabled
+	// whenever Issuer is set; use DisableIssuerValidation to opt out. Setting
+	// ValidateIssuer with an empty Issuer makes NewTokenStore return
+	// ErrIssuerRequired so a missing value cannot silently disable the check.
 	ValidateIssuer bool
 
-	// ValidateAudience enables audience validation.
-	// Only applies if Audience is set.
+	// ValidateAudience is deprecated and ignored. Audience validation is
+	// enabled whenever Audience is set; use DisableAudienceValidation to opt
+	// out. Setting ValidateAudience with an empty Audience makes NewTokenStore
+	// return ErrAudienceRequired so a missing value cannot silently disable the
+	// check.
 	ValidateAudience bool
+
+	// DisableIssuerValidation turns off issuer validation even when Issuer is
+	// set. Default: false.
+	DisableIssuerValidation bool
+
+	// DisableAudienceValidation turns off audience validation even when
+	// Audience is set. Default: false.
+	DisableAudienceValidation bool
 
 	// ValidateExpiration is deprecated and ignored. Expiration is validated by
 	// default; use DisableExpirationValidation to turn it off.
@@ -90,6 +121,12 @@ type Config struct {
 	// DisableNotBeforeValidation turns off "not before" validation.
 	// Default: false ("not before" is validated)
 	DisableNotBeforeValidation bool
+
+	// ClockSkew tolerates clock differences between the token issuer and this
+	// server. It extends the expiration and not-before checks and allows an
+	// issued-at time up to ClockSkew in the future. Zero means no tolerance.
+	// Default: 0.
+	ClockSkew time.Duration
 
 	// RevocationTTL bounds a revocation marker when the token has no usable
 	// exp claim. Tokens with an exp claim are revoked for their remaining
@@ -120,14 +157,26 @@ type Config struct {
 	//
 	// kid is the "kid" (key ID) from the JWS header of the token being
 	// validated. It is empty when the token has no kid, and also when a token
-	// is being generated (there is no token yet). The default selects the key
-	// whose kid matches, falling back to the first key in the set when kid is
-	// empty.
+	// is being generated. claims are the claims being signed during Generate
+	// and nil during Validate, because the claims are not authenticated until
+	// after signature verification. Use kid or claims to choose a per-tenant
+	// signing key; for validation, choose the key set per tenant or rely on
+	// kid.
+	//
+	// The default selects a key whose kid matches, falling back to the first
+	// suitable key when kid is empty. It skips keys whose use is not "sig" and
+	// keys whose key_ops excludes both sign and verify. The selected key's alg,
+	// when present, must match Algorithm.
 	//
 	// Customize this for multi-key scenarios, e.g. to choose a signing key per
-	// tenant or to prefer a particular algorithm:
+	// tenant:
 	//
-	//	KeySelector: func(keySet jwk.Set, kid string) (jwk.Key, error) {
+	//	KeySelector: func(keySet jwk.Set, kid string, claims map[string]any) (jwk.Key, error) {
+	//	    if tenant, _ := claims["tenant"].(string); tenant != "" {
+	//	        if key, ok := keySet.LookupKeyID(tenant); ok {
+	//	            return key, nil
+	//	        }
+	//	    }
 	//	    if kid != "" {
 	//	        if key, ok := keySet.LookupKeyID(kid); ok {
 	//	            return key, nil
@@ -135,11 +184,11 @@ type Config struct {
 	//	    }
 	//	    key, ok := keySet.Key(0)
 	//	    if !ok {
-	//	        return nil, errors.New("key set is empty")
+	//	        return nil, ErrNoKeys
 	//	    }
 	//	    return key, nil
 	//	}
-	KeySelector func(keySet jwk.Set, kid string) (jwk.Key, error)
+	KeySelector func(keySet jwk.Set, kid string, claims map[string]any) (jwk.Key, error)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -178,24 +227,49 @@ func defaultTokenKeyFunc(claims map[string]any) string {
 	return sub + ":" + strconv.FormatInt(exp.Unix(), 10)
 }
 
-// defaultKeySelector selects the key matching kid, or the first key in the set
-// when the token has no kid.
-func defaultKeySelector(keySet jwk.Set, kid string) (jwk.Key, error) {
+// defaultKeySelector selects the key matching kid, or the first suitable key in
+// the set when the token has no kid.
+func defaultKeySelector(keySet jwk.Set, kid string, _ map[string]any) (jwk.Key, error) {
 	if keySet.Len() == 0 {
-		return nil, errNoKeys
+		return nil, ErrNoKeys
 	}
 
 	if kid != "" {
 		key, ok := keySet.LookupKeyID(kid)
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", errKeyNotFound, kid)
+			return nil, fmt.Errorf("%w: %q", ErrKeyNotFound, kid)
+		}
+		if !signingKey(key) {
+			return nil, fmt.Errorf("%w: %q is not a signing key", ErrKeyNotFound, kid)
 		}
 		return key, nil
 	}
 
-	key, ok := keySet.Key(0)
-	if !ok {
-		return nil, errKeyNotFound
+	for i := range keySet.Len() {
+		key, ok := keySet.Key(i)
+		if !ok {
+			continue
+		}
+		if signingKey(key) {
+			return key, nil
+		}
 	}
-	return key, nil
+	return nil, ErrKeyNotFound
+}
+
+// signingKey reports whether key may be used for signing or verification. Keys
+// without use or key_ops are accepted because those fields are optional.
+func signingKey(key jwk.Key) bool {
+	if use, ok := key.KeyUsage(); ok && use != "" && use != "sig" {
+		return false
+	}
+	if ops, ok := key.KeyOps(); ok && len(ops) > 0 {
+		for _, op := range ops {
+			if op == "sign" || op == "verify" {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
