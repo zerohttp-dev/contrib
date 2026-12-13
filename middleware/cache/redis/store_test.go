@@ -1,4 +1,4 @@
-package cache
+package redis
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 // mockRedisClient is a mock implementation of Client for testing.
 type mockRedisClient struct {
 	getFunc     func(ctx context.Context, key string) *redis.StringCmd
-	setFunc     func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
+	setFunc     func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
 	delFunc     func(ctx context.Context, keys ...string) *redis.IntCmd
 	closeCalled bool
 }
@@ -26,7 +26,7 @@ func (m *mockRedisClient) Get(ctx context.Context, key string) *redis.StringCmd 
 	return m.getFunc(ctx, key)
 }
 
-func (m *mockRedisClient) Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+func (m *mockRedisClient) Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 	return m.setFunc(ctx, key, value, expiration)
 }
 
@@ -168,11 +168,11 @@ func TestStore_Set(t *testing.T) {
 
 	t.Run("successful set", func(t *testing.T) {
 		var capturedKey string
-		var capturedValue interface{}
+		var capturedValue any
 		var capturedTTL time.Duration
 
 		mockClient := &mockRedisClient{
-			setFunc: func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 				capturedKey = key
 				capturedValue = value
 				capturedTTL = expiration
@@ -205,7 +205,7 @@ func TestStore_Set(t *testing.T) {
 
 	t.Run("redis error", func(t *testing.T) {
 		mockClient := &mockRedisClient{
-			setFunc: func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 				cmd := redis.NewStatusResult("", errors.New("connection refused"))
 				return cmd
 			},
@@ -295,7 +295,7 @@ func TestStore_SetTTL(t *testing.T) {
 	t.Run("zero ttl persists", func(t *testing.T) {
 		var captured time.Duration
 		client := &mockRedisClient{
-			setFunc: func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 				captured = expiration
 				return redis.NewStatusResult("OK", nil)
 			},

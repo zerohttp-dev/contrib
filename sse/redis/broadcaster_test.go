@@ -497,7 +497,7 @@ func TestReport(t *testing.T) {
 	b.onError = func(err error) { got = err }
 	want := errors.New("reported")
 	b.report(want)
-	if got != want {
+	if !errors.Is(got, want) {
 		t.Fatalf("reported error = %v, want %v", got, want)
 	}
 }

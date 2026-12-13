@@ -6,4 +6,4 @@
 // so one store can serve middleware instances with different rates, windows,
 // and algorithms. Redis failures and unexpected Lua script results are
 // returned as errors; the middleware applies its own FailOpen policy.
-package ratelimit
+package redis

@@ -55,8 +55,9 @@ jobs:
         run: go run gotest.tools/gotestsum@v1.13.0 -f testname -- ./... -race -count=1 -shuffle=on
 
   # Real Redis integration tests for modules that need a live server.
-  # sse/redis runs against a standalone instance and a three-shard cluster
-  # with replicas, including a master-failover check.
+  # The cache, idempotency, ratelimit, and storage stores run against a
+  # standalone instance. sse/redis additionally exercises a three-shard
+  # cluster with replicas, including a master-failover check.
   integration:
     name: integration
     runs-on: ubuntu-latest
@@ -128,12 +129,22 @@ jobs:
           exit 1
 
       - name: Run Redis integration tests
-        working-directory: sse/redis
         env:
           REDIS_ADDR: 127.0.0.1:6379
           REDIS_CLUSTER_ADDR: 127.0.0.1:6380,127.0.0.1:6381,127.0.0.1:6382
           REDIS_CLUSTER_FAILOVER: 1
-        run: go run gotest.tools/gotestsum@v1.13.0 -f testname -- ./... -tags=integration -race -count=1 -shuffle=on
+        run: |
+          for module in \
+            middleware/cache/redis \
+            middleware/idempotency/redis \
+            middleware/ratelimit/redis \
+            storage/redis \
+            sse/redis
+          do
+            echo "::group::$module"
+            (cd "$module" && go run gotest.tools/gotestsum@v1.13.0 -f testname -- ./... -tags=integration -race -count=1 -shuffle=on) || exit 1
+            echo "::endgroup::"
+          done
 
   examples:
     runs-on: ubuntu-latest

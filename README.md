@@ -49,9 +49,9 @@ go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
 
 ## Storage
 
-| Storage | Description |
-|---|---|
-| `storage/redis` | Redis adapter implementing `zerohttp/storage.Storage` |
+| Storage | Description | Example |
+|---|---|---|
+| `storage/redis` | Redis adapter implementing `storage.Storage`, `storage.Claimer`, `storage.Locker`, and `storage.Inspector` | [examples/storage/redis](examples/storage/redis) |
 
 ## Structure
 
@@ -63,7 +63,7 @@ storage/      # Storage adapters
 examples/     # One module with runnable examples
 ```
 
-Every leaf directory is an independent Go module. The module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
+Every leaf directory under `extensions/`, `middleware/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
 
 ## Development
 

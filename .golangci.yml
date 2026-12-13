@@ -1,4 +1,13 @@
 version: "2"
+
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - misspell
+    - nilerr
+    - unconvert
+
 formatters:
   enable:
     - gofumpt
