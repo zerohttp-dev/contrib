@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -222,14 +223,15 @@ func TestConn_Close(t *testing.T) {
 // connection. It returns the server and the connected client.
 func dialTestServer(t *testing.T, handle func(*Conn, *http.Request)) (*httptest.Server, *websocket.Conn) {
 	t.Helper()
-	upgrader := &websocket.Upgrader{
+	upgrader := NewUpgrader(&websocket.Upgrader{
 		CheckOrigin: func(*http.Request) bool { return true },
-	}
+	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gorillaConn, err := upgrader.Upgrade(w, r, nil)
+		zconn, err := upgrader.Upgrade(w, r)
 		zhtest.AssertNoError(t, err)
 
-		conn := &Conn{conn: gorillaConn}
+		conn, ok := zconn.(*Conn)
+		zhtest.AssertTrue(t, ok)
 		defer func() { _ = conn.Close() }()
 		handle(conn, r)
 	}))
@@ -303,6 +305,80 @@ func TestConn_WriteMessage_Context(t *testing.T) {
 		zhtest.AssertErrorIs(t, got.canceledErr, context.Canceled)
 	case <-time.After(2 * time.Second):
 		zhtest.AssertFail(t, "WriteMessage did not return")
+	}
+}
+
+func TestUpgrader_DefaultReadLimit(t *testing.T) {
+	result := make(chan error, 1)
+	_, ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
+		_, _, err := conn.ReadMessage(r.Context())
+		result <- err
+	})
+
+	zhtest.AssertNoError(t, ws.WriteMessage(
+		websocket.TextMessage,
+		bytes.Repeat([]byte("x"), DefaultReadLimit+1),
+	))
+
+	select {
+	case err := <-result:
+		zhtest.AssertErrorIs(t, err, websocket.ErrReadLimit)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadMessage did not return after exceeding DefaultReadLimit")
+	}
+}
+
+func TestConn_SetReadLimit(t *testing.T) {
+	result := make(chan error, 1)
+	_, ws := dialTestServer(t, func(conn *Conn, r *http.Request) {
+		conn.SetReadLimit(4)
+		_, _, err := conn.ReadMessage(r.Context())
+		result <- err
+	})
+
+	zhtest.AssertNoError(t, ws.WriteMessage(websocket.TextMessage, []byte("too long")))
+
+	select {
+	case err := <-result:
+		zhtest.AssertErrorIs(t, err, websocket.ErrReadLimit)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadMessage did not return after exceeding the read limit")
+	}
+
+	_, _, err := ws.ReadMessage()
+	zhtest.AssertTrue(t, zwebsocket.IsCloseError(err, zwebsocket.CloseMessageTooBig))
+}
+
+func TestConn_SetReadDeadlineInterruptsRead(t *testing.T) {
+	result := make(chan error, 1)
+	dialTestServer(t, func(conn *Conn, r *http.Request) {
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			_ = conn.SetReadDeadline(time.Now())
+		}()
+		_, _, err := conn.ReadMessage(r.Context())
+		result <- err
+	})
+
+	select {
+	case err := <-result:
+		zhtest.AssertTrue(t, isTimeout(err))
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadMessage did not return after its deadline")
+	}
+}
+
+func TestConn_SetWriteDeadline(t *testing.T) {
+	result := make(chan error, 1)
+	dialTestServer(t, func(conn *Conn, r *http.Request) {
+		result <- conn.SetWriteDeadline(time.Now().Add(time.Second))
+	})
+
+	select {
+	case err := <-result:
+		zhtest.AssertNoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetWriteDeadline did not return")
 	}
 }
 

@@ -14,6 +14,11 @@ import (
 // closeTimeout bounds the best-effort close frame sent by Conn.Close.
 const closeTimeout = time.Second
 
+// DefaultReadLimit is the maximum size in bytes of a message accepted by
+// connections created through Upgrader. Call SetReadLimit on the connection to
+// change it, including to zero to disable the check.
+const DefaultReadLimit = 1 << 20 // 1 MiB
+
 // Upgrader wraps gorilla/websocket to implement websocket.Upgrader
 type Upgrader struct {
 	upgrader *websocket.Upgrader
@@ -33,6 +38,7 @@ func (m *Upgrader) Upgrade(w http.ResponseWriter, r *http.Request) (zwebsocket.C
 	if err != nil {
 		return nil, err
 	}
+	conn.SetReadLimit(DefaultReadLimit)
 	return &Conn{conn: conn}, nil
 }
 
@@ -86,6 +92,29 @@ func (c *Conn) WriteMessage(ctx context.Context, messageType zwebsocket.MessageT
 		return contextOrCloseError(ctx, err)
 	}
 	return nil
+}
+
+// SetReadLimit sets the maximum size in bytes of a message read from the
+// peer. A larger message makes ReadMessage return a close error and closes
+// the connection. Connections created through Upgrader start with
+// DefaultReadLimit (1 MiB); a zero or negative limit disables the check.
+func (c *Conn) SetReadLimit(limit int64) {
+	c.conn.SetReadLimit(limit)
+}
+
+// SetReadDeadline sets the underlying read deadline directly. ReadMessage
+// derives its deadline from its context and resets it on every call, so use
+// this only to interrupt a blocked read from another goroutine, for example
+// from a watchdog.
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	return c.conn.SetReadDeadline(t)
+}
+
+// SetWriteDeadline sets the underlying write deadline directly. WriteMessage
+// derives its deadline from its context and resets it on every call, so use
+// this only when managing deadlines outside the context.
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	return c.conn.SetWriteDeadline(t)
 }
 
 // Close sends a best-effort normal-closure frame, then closes the connection.

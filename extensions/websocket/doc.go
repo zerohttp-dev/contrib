@@ -7,8 +7,9 @@
 //   - WebSocket upgrade handling
 //   - Bidirectional message support
 //   - Concurrent connection handling
-//   - Configurable read/write buffer sizes
+//   - A 1 MiB default message read limit, configurable per connection
 //   - Context-aware reads and writes with deadline and cancellation support
+//   - Direct read and write deadline access for external watchers
 //   - Portable close errors (websocket.CloseError)
 //
 // Installation:

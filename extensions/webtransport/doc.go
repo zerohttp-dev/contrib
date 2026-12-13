@@ -7,6 +7,7 @@
 //   - WebTransport server support
 //   - Bidirectional streams
 //   - Datagram support
+//   - Same-origin checks by default
 //   - Compatible with zerohttp's server structure
 //
 // Installation:
