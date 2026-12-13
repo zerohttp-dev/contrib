@@ -52,16 +52,16 @@ func main() {
 		ws.SetReadLimit(1 << 20)
 
 		clientAddr := ws.RemoteAddr().String()
-		log.Printf("WebSocket client connected: %s", clientAddr)
+		log.Printf("WebSocket client connected: %s", clientAddr) //nolint:gosec // example logs its own client address
 
 		for {
 			mt, msg, err := ws.ReadMessage(r.Context())
 			if err != nil {
-				log.Printf("WebSocket client disconnected: %s (%v)", clientAddr, err)
+				log.Printf("WebSocket client disconnected: %s (%v)", clientAddr, err) //nolint:gosec // example logs its own client address
 				break
 			}
 
-			log.Printf("Received from %s: %s", clientAddr, string(msg))
+			log.Printf("Received from %s: %s", clientAddr, string(msg)) //nolint:gosec // example echoes the client message
 
 			response := fmt.Appendf(nil, "Echo: %s", msg)
 			if err := ws.WriteMessage(r.Context(), mt, response); err != nil {

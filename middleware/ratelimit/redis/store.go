@@ -35,6 +35,8 @@ type Client interface {
 // Keys: [bucket_key]
 // Args: [capacity, refill_rate_per_second]
 // Returns: [allowed (1 or 0), remaining_tokens, reset_time_unix_millis]
+//
+//nolint:gosec // Lua script text, not a credential
 const tokenBucketScript = `
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
