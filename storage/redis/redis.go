@@ -62,6 +62,7 @@ func newLockToken() (storage.LockToken, error) {
 // building block for custom Store implementations.
 //
 // Storage also implements:
+//   - storage.Claimer (Claim for atomic set-if-absent)
 //   - storage.Locker (Lock/Unlock for distributed locking)
 //   - storage.Inspector (TTL for key introspection)
 //
@@ -218,6 +219,26 @@ func (s *Storage) Delete(ctx context.Context, key string) error {
 	return s.client.Del(ctx, s.makeKey(key)).Err()
 }
 
+// Claim stores a value only when the key does not already exist, using Redis
+// SET NX. It returns true when this caller created the key and false when the
+// key already existed. This implements the storage.Claimer interface.
+func (s *Storage) Claim(ctx context.Context, key string, val []byte, ttl time.Duration) (bool, error) {
+	if ttl < 0 {
+		return false, fmt.Errorf("storage/redis: negative TTL %v", ttl)
+	}
+	_, err := s.client.SetArgs(ctx, s.makeKey(key), val, redis.SetArgs{
+		Mode: "NX",
+		TTL:  ttl,
+	}).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Lock acquires an exclusive lease for the given key using Redis SET NX. It
 // stores a unique token as the lock value and returns that token to the caller.
 // A non-positive ttl uses the configured LockTTL (default 30 seconds).
@@ -288,6 +309,7 @@ func (s *Storage) Close() error {
 // compile-time interface checks
 var (
 	_ storage.Storage   = (*Storage)(nil)
+	_ storage.Claimer   = (*Storage)(nil)
 	_ storage.Locker    = (*Storage)(nil)
 	_ storage.Inspector = (*Storage)(nil)
 )

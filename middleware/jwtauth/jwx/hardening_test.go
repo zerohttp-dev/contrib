@@ -12,7 +12,6 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwt"
 
 	"go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
-	"go.zerohttp.dev/zerohttp/v2/storage"
 	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
 
@@ -26,10 +25,11 @@ func signTestToken(t *testing.T, key jwk.Key, builder *jwt.Builder) string {
 }
 
 func TestGenerate_RejectsInvalidStandardClaimTypes(t *testing.T) {
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:  createTestKeySet(t),
 		Storage: createTestStorage(),
 	})
+
 	ctx := context.Background()
 
 	tests := []struct {
@@ -60,7 +60,7 @@ func TestKeySelector_ReceivesClaims(t *testing.T) {
 
 	var generated, validated map[string]any
 	var calls atomic.Int32
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:  keySet,
 		Storage: createTestStorage(),
 		KeySelector: func(_ jwk.Set, _ string, claims map[string]any) (jwk.Key, error) {
@@ -72,6 +72,7 @@ func TestKeySelector_ReceivesClaims(t *testing.T) {
 			return key, nil
 		},
 	})
+
 	ctx := context.Background()
 
 	token, err := store.Generate(ctx, map[string]any{"sub": "user123", "tenant": "acme"}, jwtauth.AccessToken, time.Hour)
@@ -89,7 +90,7 @@ func TestIssuerAudienceValidationDefaults(t *testing.T) {
 	zhtest.AssertTrue(t, ok)
 	ctx := context.Background()
 
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:   keySet,
 		Storage:  createTestStorage(),
 		Issuer:   "issuer-a",
@@ -112,7 +113,7 @@ func TestIssuerAudienceValidationDefaults(t *testing.T) {
 	_, err = store.Validate(ctx, wrongAudience)
 	zhtest.AssertErrorIs(t, err, ErrInvalidAudience)
 
-	disabled := NewTokenStore(Config{
+	disabled := mustTokenStore(t, Config{
 		KeySet:                    keySet,
 		Storage:                   createTestStorage(),
 		Issuer:                    "issuer-a",
@@ -120,15 +121,15 @@ func TestIssuerAudienceValidationDefaults(t *testing.T) {
 		DisableIssuerValidation:   true,
 		DisableAudienceValidation: true,
 	})
+
 	_, err = disabled.Validate(ctx, wrongIssuer)
 	zhtest.AssertNoError(t, err)
 
-	zhtest.AssertPanic(t, func() {
-		NewTokenStore(Config{KeySet: keySet, Storage: createTestStorage(), ValidateIssuer: true})
-	})
-	zhtest.AssertPanic(t, func() {
-		NewTokenStore(Config{KeySet: keySet, Storage: createTestStorage(), ValidateAudience: true})
-	})
+	_, err = NewTokenStore(Config{KeySet: keySet, Storage: createTestStorage(), ValidateIssuer: true})
+	zhtest.AssertErrorIs(t, err, ErrIssuerRequired)
+
+	_, err = NewTokenStore(Config{KeySet: keySet, Storage: createTestStorage(), ValidateAudience: true})
+	zhtest.AssertErrorIs(t, err, ErrAudienceRequired)
 }
 
 func TestValidateTimes_ClockSkewAndIssuedAt(t *testing.T) {
@@ -140,11 +141,12 @@ func TestValidateTimes_ClockSkewAndIssuedAt(t *testing.T) {
 	expired := signTestToken(t, key, jwt.NewBuilder().
 		Subject("user123").
 		Expiration(time.Now().Add(-30*time.Second)))
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:    keySet,
 		Storage:   createTestStorage(),
 		ClockSkew: time.Minute,
 	})
+
 	_, err := store.Validate(ctx, expired)
 	zhtest.AssertNoError(t, err)
 
@@ -175,13 +177,14 @@ func TestKeySetFunc(t *testing.T) {
 	zhtest.AssertNoError(t, keySet.AddKey(key))
 	var calls atomic.Int32
 
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySetFunc: func(context.Context) (jwk.Set, error) {
 			calls.Add(1)
 			return keySet, nil
 		},
 		Storage: createTestStorage(),
 	})
+
 	ctx := context.Background()
 
 	token, err := store.Generate(ctx, map[string]any{"sub": "user123"}, jwtauth.AccessToken, time.Hour)
@@ -190,21 +193,23 @@ func TestKeySetFunc(t *testing.T) {
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertEqual(t, int32(2), calls.Load())
 
-	failing := NewTokenStore(Config{
+	failing := mustTokenStore(t, Config{
 		KeySetFunc: func(context.Context) (jwk.Set, error) {
 			return nil, errors.New("jwks unavailable")
 		},
 		Storage: createTestStorage(),
 	})
+
 	_, err = failing.Validate(ctx, token)
 	zhtest.AssertErrorContains(t, err, "failed to load key set")
 
-	empty := NewTokenStore(Config{
+	empty := mustTokenStore(t, Config{
 		KeySetFunc: func(context.Context) (jwk.Set, error) {
 			return jwk.NewSet(), nil
 		},
 		Storage: createTestStorage(),
 	})
+
 	_, err = empty.Validate(ctx, token)
 	zhtest.AssertErrorIs(t, err, ErrNoKeys)
 }
@@ -242,17 +247,18 @@ func TestSelectKey_RejectsAlgorithmMismatch(t *testing.T) {
 	keySet := jwk.NewSet()
 	zhtest.AssertNoError(t, keySet.AddKey(key))
 
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:    keySet,
 		Algorithm: jwa.HS256(),
 		Storage:   createTestStorage(),
 	})
+
 	_, err := store.Generate(context.Background(), map[string]any{"sub": "user123"}, jwtauth.AccessToken, time.Hour)
 	zhtest.AssertErrorIs(t, err, ErrKeyAlgorithmMismatch)
 }
 
 type closeTrackingStorage struct {
-	storage.Storage
+	*testStorage
 	closes atomic.Int32
 }
 
@@ -262,34 +268,12 @@ func (s *closeTrackingStorage) Close() error {
 }
 
 func TestClose_DoesNotCloseBorrowedStorage(t *testing.T) {
-	tracker := &closeTrackingStorage{Storage: createTestStorage()}
-	store := NewTokenStore(Config{
+	tracker := &closeTrackingStorage{testStorage: newTestStorage()}
+	store := mustTokenStore(t, Config{
 		KeySet:  createTestKeySet(t),
 		Storage: tracker,
 	})
+
 	zhtest.AssertNoError(t, store.Close())
 	zhtest.AssertEqual(t, int32(0), tracker.closes.Load())
-
-	adapter := NewStorageAdapter(tracker)
-	zhtest.AssertNoError(t, adapter.Close())
-	zhtest.AssertEqual(t, int32(0), tracker.closes.Load())
-}
-
-func TestConsume_UnlocksBeforeReturn(t *testing.T) {
-	backend := newAtomicTestStorage()
-	store := NewAtomicTokenStore(Config{
-		KeySet:  createTestKeySet(t),
-		Storage: backend,
-	})
-	claims := map[string]any{
-		"sub": "user123",
-		"jti": "token-id",
-		"exp": float64(time.Now().Add(time.Hour).Unix()),
-	}
-
-	consumed, err := store.Consume(context.Background(), claims)
-	zhtest.AssertNoError(t, err)
-	zhtest.AssertTrue(t, consumed)
-	// Deferred unlock runs before Consume returns to the caller.
-	assertNoLocks(t, backend)
 }

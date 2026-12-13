@@ -25,7 +25,10 @@ import (
 //	    KeySet:  keySet,       // From jwk.Fetch() or jwk.Import()
 //	    Storage: redisStorage, // See the package docs for the Redis adapter
 //	}
-//	store := jwtauth.NewTokenStore(cfg)
+//	store, err := jwtauth.NewTokenStore(cfg)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 type Config struct {
 	// KeySet is the JWK set used for token validation and signing. Required
 	// unless KeySetFunc is set. Use jwk.Import() for a static key, or
@@ -58,8 +61,9 @@ type Config struct {
 	// implementation of the storage.Storage interface (e.g. an in-memory
 	// stub for tests). The storage is wrapped internally by StorageAdapter.
 	//
-	// Use NewAtomicTokenStore for single-use refresh token rotation. It
-	// requires the storage to implement storage.Locker.
+	// Storage must implement storage.Claimer for atomic refresh token
+	// consumption. NewTokenStore returns jwtauth.ErrAtomicConsumeNotSupported
+	// when it does not.
 	Storage storage.Storage
 
 	// Algorithm specifies the JWT signing algorithm.
@@ -83,14 +87,15 @@ type Config struct {
 
 	// ValidateIssuer is deprecated and ignored. Issuer validation is enabled
 	// whenever Issuer is set; use DisableIssuerValidation to opt out. Setting
-	// ValidateIssuer with an empty Issuer panics so a missing value cannot
-	// silently disable the check.
+	// ValidateIssuer with an empty Issuer makes NewTokenStore return
+	// ErrIssuerRequired so a missing value cannot silently disable the check.
 	ValidateIssuer bool
 
 	// ValidateAudience is deprecated and ignored. Audience validation is
 	// enabled whenever Audience is set; use DisableAudienceValidation to opt
-	// out. Setting ValidateAudience with an empty Audience panics so a missing
-	// value cannot silently disable the check.
+	// out. Setting ValidateAudience with an empty Audience makes NewTokenStore
+	// return ErrAudienceRequired so a missing value cannot silently disable the
+	// check.
 	ValidateAudience bool
 
 	// DisableIssuerValidation turns off issuer validation even when Issuer is

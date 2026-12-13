@@ -35,6 +35,12 @@ var (
 	// ErrMissingStorage is returned when Storage is not provided.
 	ErrMissingStorage = errors.New("storage is required")
 
+	// ErrIssuerRequired is returned when ValidateIssuer is set without Issuer.
+	ErrIssuerRequired = errors.New("issuer is required when ValidateIssuer is set")
+
+	// ErrAudienceRequired is returned when ValidateAudience is set without Audience.
+	ErrAudienceRequired = errors.New("audience is required when ValidateAudience is set")
+
 	// ErrInvalidIssuer is returned when the issuer claim doesn't match.
 	ErrInvalidIssuer = errors.New("invalid issuer")
 
@@ -63,74 +69,85 @@ var (
 	ErrNoSignature = errors.New("token contains no signatures")
 )
 
-// TokenStore implements the zerohttp jwtauth.Store interface using
-// github.com/lestrrat-go/jwx/v3 for JWT operations.
+// TokenStore is the jwx-backed JWT store. It implements jwtauth.Store,
+// including atomic refresh token consumption, and Close.
+//
+// NewTokenStore returns a TokenStore only when Storage implements
+// storage.Claimer, so Consume is always available.
+type TokenStore interface {
+	jwtauth.Store
+	Close() error
+}
+
+// tokenStore implements TokenStore using github.com/lestrrat-go/jwx/v3 for
+// JWT operations.
 //
 // This implementation supports multiple signing algorithms (HS256, RS256, ES256, EdDSA)
-// and provides pluggable storage for token revocation.
+// and provides pluggable storage for token revocation and atomic consumption.
 //
 // Example usage:
 //
-//	// Create a key set
+//	rawKey := []byte("your-secret-key-at-least-32-bytes-long!")
+//	key, _ := jwk.Import(rawKey)
+//	keySet := jwk.NewSet()
+//	_ = keySet.AddKey(key)
 //
-// rawKey := []byte("your-secret-key-at-least-32-bytes-long!")
-// key, _ := jwk.Import(rawKey)
-// keySet := jwk.NewSet()
-// keySet.AddKey(key)
-//
-// // Create storage (Redis in production, or any storage.Storage implementation)
-// storage := redisstorage.New(redisClient)
-//
-// // Create the token store
+//	// Storage must implement storage.Claimer.
+//	redisStorage := redisstorage.New(redisClient)
 //
 //	cfg := jwtauth.Config{
-//		    KeySet:  keySet,
-//		    Storage: storage,
-//		}
-//		store := jwtauth.NewTokenStore(cfg)
-//
-// // Use with zerohttp
-//
-//	// import zjwtauth "go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
-//	jwtCfg := zjwtauth.Config{
-//	    Store: store,
+//	    KeySet:  keySet,
+//	    Storage: redisStorage,
+//	}
+//	store, err := jwtauth.NewTokenStore(cfg)
+//	if err != nil {
+//	    log.Fatal(err)
 //	}
 //
-// app.Use(zjwtauth.New(jwtCfg))
-type TokenStore struct {
+//	jwtCfg := zjwtauth.Config{Store: store}
+//	app.Use(zjwtauth.New(jwtCfg))
+type tokenStore struct {
 	config  Config
 	adapter *StorageAdapter
 }
+
+var _ TokenStore = (*tokenStore)(nil)
 
 // NewTokenStore creates a new TokenStore with the given configuration.
 //
 // Required config fields:
 //   - KeySet or KeySetFunc: at least one JWK, or a function that returns the
 //     current set
-//   - Storage: A storage.Storage implementation for token revocation
+//   - Storage: a storage.Storage that also implements storage.Claimer
 //
 // Other fields will use sensible defaults if not provided.
 //
-// Panics if neither KeySet nor KeySetFunc is set, if a static KeySet is empty,
-// if Storage is nil, or if ValidateIssuer/ValidateAudience is set without the
-// corresponding Issuer/Audience value.
-func NewTokenStore(cfg Config) *TokenStore {
+// It returns ErrMissingKeySet, ErrNoKeys, ErrMissingStorage,
+// ErrIssuerRequired, ErrAudienceRequired, or
+// jwtauth.ErrAtomicConsumeNotSupported when the configuration cannot produce
+// an atomic store.
+func NewTokenStore(cfg Config) (TokenStore, error) {
 	if cfg.KeySetFunc == nil {
 		if cfg.KeySet == nil {
-			panic(ErrMissingKeySet)
+			return nil, ErrMissingKeySet
 		}
 		if cfg.KeySet.Len() == 0 {
-			panic(ErrNoKeys)
+			return nil, ErrNoKeys
 		}
 	}
 	if cfg.Storage == nil {
-		panic(ErrMissingStorage)
+		return nil, ErrMissingStorage
 	}
 	if cfg.ValidateIssuer && cfg.Issuer == "" {
-		panic("jwtauth: ValidateIssuer requires Issuer")
+		return nil, ErrIssuerRequired
 	}
 	if cfg.ValidateAudience && cfg.Audience == "" {
-		panic("jwtauth: ValidateAudience requires Audience")
+		return nil, ErrAudienceRequired
+	}
+
+	adapter, err := NewStorageAdapter(cfg.Storage)
+	if err != nil {
+		return nil, err
 	}
 
 	// Apply defaults
@@ -155,15 +172,15 @@ func NewTokenStore(cfg Config) *TokenStore {
 	cfg.ValidateIssuer = !cfg.DisableIssuerValidation && cfg.Issuer != ""
 	cfg.ValidateAudience = !cfg.DisableAudienceValidation && cfg.Audience != ""
 
-	return &TokenStore{
+	return &tokenStore{
 		config:  cfg,
-		adapter: NewStorageAdapter(cfg.Storage),
-	}
+		adapter: adapter,
+	}, nil
 }
 
 // currentKeySet returns the configured static key set or the result of
 // KeySetFunc.
-func (s *TokenStore) currentKeySet(ctx context.Context) (jwk.Set, error) {
+func (s *tokenStore) currentKeySet(ctx context.Context) (jwk.Set, error) {
 	if s.config.KeySetFunc == nil {
 		return s.config.KeySet, nil
 	}
@@ -179,7 +196,7 @@ func (s *TokenStore) currentKeySet(ctx context.Context) (jwk.Set, error) {
 
 // selectKey chooses a key and verifies that its own alg, when present, matches
 // the configured signing algorithm.
-func (s *TokenStore) selectKey(ctx context.Context, kid string, claims map[string]any) (jwk.Key, error) {
+func (s *tokenStore) selectKey(ctx context.Context, kid string, claims map[string]any) (jwk.Key, error) {
 	keySet, err := s.currentKeySet(ctx)
 	if err != nil {
 		return nil, err
@@ -211,7 +228,7 @@ func (s *TokenStore) selectKey(ctx context.Context, kid string, claims map[strin
 //
 // The returned claims are normalized to map[string]any for maximum compatibility
 // with the zerohttp middleware.
-func (s *TokenStore) Validate(ctx context.Context, tokenString string) (jwtauth.JWTClaims, error) {
+func (s *tokenStore) Validate(ctx context.Context, tokenString string) (jwtauth.JWTClaims, error) {
 	// Read the kid from the JWS header first so KeySelector can choose the
 	// right key (e.g. during key rotation) before the signature is verified.
 	kid, err := keyIDFromToken(tokenString)
@@ -281,7 +298,7 @@ func (s *TokenStore) Validate(ctx context.Context, tokenString string) (jwtauth.
 //
 // The claims parameter can be map[string]any, jwtauth.HS256Claims, or another
 // string-keyed map such as a custom claims type.
-func (s *TokenStore) Generate(ctx context.Context, claims jwtauth.JWTClaims, tokenType jwtauth.TokenType, ttl time.Duration) (string, error) {
+func (s *tokenStore) Generate(ctx context.Context, claims jwtauth.JWTClaims, tokenType jwtauth.TokenType, ttl time.Duration) (string, error) {
 	builder := jwt.NewBuilder()
 
 	// Extract map claims and add to builder
@@ -411,7 +428,7 @@ func (s *TokenStore) Generate(ctx context.Context, claims jwtauth.JWTClaims, tok
 // The storage TTL is the remaining time until the token expires. Claims without
 // exp are revoked for Config.RevocationTTL, and already-expired tokens are not
 // stored so a marker can never live forever.
-func (s *TokenStore) Revoke(ctx context.Context, claims map[string]any) error {
+func (s *tokenStore) Revoke(ctx context.Context, claims map[string]any) error {
 	ttl, ok := s.revocationTTL(claims)
 	if !ok {
 		// The token is already expired; there is nothing to revoke.
@@ -444,7 +461,7 @@ func (s *TokenStore) Revoke(ctx context.Context, claims map[string]any) error {
 //   - If the entire session is revoked (by sid claim)
 //
 // Returns true if either the token or its session has been revoked.
-func (s *TokenStore) IsRevoked(ctx context.Context, claims map[string]any) (bool, error) {
+func (s *tokenStore) IsRevoked(ctx context.Context, claims map[string]any) (bool, error) {
 	// Check if session is revoked
 	if sid, ok := claims["sid"].(string); ok && sid != "" {
 		revoked, err := s.adapter.IsSessionRevoked(ctx, sid)
@@ -471,10 +488,49 @@ func (s *TokenStore) IsRevoked(ctx context.Context, claims map[string]any) (bool
 	return false, nil
 }
 
+// Consume atomically claims the refresh token identified by the claims.
+// It implements the zerohttp jwtauth.Consumer interface.
+//
+// Consume claims only the token identified by the claims. A revoked session
+// (for example after logout) makes Consume return false, but other tokens in
+// the same session remain valid. Use Revoke to revoke a whole session.
+//
+// Claims without a usable token key or expiration return
+// jwtauth.ErrTokenNotConsumable.
+func (s *tokenStore) Consume(ctx context.Context, claims map[string]any) (bool, error) {
+	key := s.config.TokenKeyFunc(claims)
+	exp, ok := claimExpiration(claims)
+	if key == "" || !ok {
+		return false, jwtauth.ErrTokenNotConsumable
+	}
+	ttl := time.Until(exp)
+	if ttl <= 0 {
+		return false, nil
+	}
+
+	// A session revocation is authoritative: a token in a logged-out session
+	// cannot be consumed, even though Consume does not revoke the session.
+	if sid, _ := claims["sid"].(string); sid != "" {
+		revoked, err := s.adapter.IsSessionRevoked(ctx, sid)
+		if err != nil {
+			return false, fmt.Errorf("failed to check session revocation: %w", err)
+		}
+		if revoked {
+			return false, nil
+		}
+	}
+
+	claimed, err := s.adapter.ClaimToken(ctx, key, ttl)
+	if err != nil {
+		return false, fmt.Errorf("failed to consume token: %w", err)
+	}
+	return claimed, nil
+}
+
 // Close releases resources associated with the token store. The storage
 // backend is owned by the caller and is not closed, so a store can share it
 // with other middleware.
-func (s *TokenStore) Close() error {
+func (s *tokenStore) Close() error {
 	return nil
 }
 
@@ -497,7 +553,7 @@ func keyIDFromToken(tokenString string) (string, error) {
 
 // validateTimes applies the expiration and not-before checks that are enabled
 // in the config. Each check is applied independently.
-func (s *TokenStore) validateTimes(token jwt.Token) error {
+func (s *tokenStore) validateTimes(token jwt.Token) error {
 	now := time.Now()
 	skew := max(s.config.ClockSkew, 0)
 
@@ -578,7 +634,7 @@ func claimExpiration(claims map[string]any) (time.Time, bool) {
 // revocationTTL returns the remaining lifetime for a revocation marker.
 // Claims without exp use Config.RevocationTTL. The second result is false for
 // already-expired tokens, which do not need a marker.
-func (s *TokenStore) revocationTTL(claims map[string]any) (time.Duration, bool) {
+func (s *tokenStore) revocationTTL(claims map[string]any) (time.Duration, bool) {
 	if exp, ok := claimExpiration(claims); ok {
 		ttl := time.Until(exp)
 		if ttl <= 0 {
@@ -596,7 +652,7 @@ func (s *TokenStore) revocationTTL(claims map[string]any) (time.Duration, bool) 
 
 // calculateTTL returns the remaining time until token expiration, or the
 // configured revocation fallback when exp is missing.
-func (s *TokenStore) calculateTTL(claims map[string]any) time.Duration {
+func (s *tokenStore) calculateTTL(claims map[string]any) time.Duration {
 	ttl, ok := s.revocationTTL(claims)
 	if !ok {
 		return 0

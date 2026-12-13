@@ -3,6 +3,7 @@ package jwtauth
 import (
 	"context"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,33 +16,88 @@ import (
 	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
 
-// testStorage is a simple in-memory implementation of storage.Storage for testing.
+// testStorage is a thread-safe in-memory implementation of storage.Storage
+// and storage.Claimer for testing.
 type testStorage struct {
-	data map[string][]byte
+	mu       sync.Mutex
+	data     map[string][]byte
+	ttls     map[string]time.Duration
+	getErr   error
+	setErr   error
+	claimErr error
 }
 
 func newTestStorage() *testStorage {
-	return &testStorage{data: make(map[string][]byte)}
+	return &testStorage{
+		data: make(map[string][]byte),
+		ttls: make(map[string]time.Duration),
+	}
 }
 
 func (m *testStorage) Get(_ context.Context, key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.getErr != nil {
+		return nil, false, m.getErr
+	}
 	val, ok := m.data[key]
 	return val, ok, nil
 }
 
-func (m *testStorage) Set(_ context.Context, key string, val []byte, _ time.Duration) error {
+func (m *testStorage) Set(_ context.Context, key string, val []byte, ttl time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.setErr != nil {
+		return m.setErr
+	}
 	m.data[key] = val
+	m.ttls[key] = ttl
 	return nil
 }
 
+func (m *testStorage) Claim(_ context.Context, key string, val []byte, ttl time.Duration) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.claimErr != nil {
+		return false, m.claimErr
+	}
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = val
+	m.ttls[key] = ttl
+	return true, nil
+}
+
 func (m *testStorage) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.data, key)
+	delete(m.ttls, key)
 	return nil
+}
+
+func (m *testStorage) ttl(key string) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ttls[key]
+}
+
+func (m *testStorage) has(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.data[key]
+	return ok
 }
 
 func (m *testStorage) Close() error {
 	return nil
 }
+
+var (
+	_ storage.Storage = (*testStorage)(nil)
+	_ storage.Claimer = (*testStorage)(nil)
+)
 
 func createTestStorage() storage.Storage {
 	return newTestStorage()
@@ -59,6 +115,22 @@ func createTestKeySet(t *testing.T) jwk.Set {
 	return keySet
 }
 
+func mustTokenStore(t *testing.T, cfg Config) TokenStore {
+	t.Helper()
+	store, err := NewTokenStore(cfg)
+	zhtest.AssertNoError(t, err)
+	return store
+}
+
+func mustConcreteTokenStore(t *testing.T, cfg Config) *tokenStore {
+	t.Helper()
+	store, err := NewTokenStore(cfg)
+	zhtest.AssertNoError(t, err)
+	ts, ok := store.(*tokenStore)
+	zhtest.AssertTrue(t, ok)
+	return ts
+}
+
 func TestNewTokenStore(t *testing.T) {
 	keySet := createTestKeySet(t)
 	store := createTestStorage()
@@ -68,37 +140,32 @@ func TestNewTokenStore(t *testing.T) {
 			KeySet:  keySet,
 			Storage: store,
 		}
-		tokenStore := NewTokenStore(cfg)
+		tokenStore := mustTokenStore(t, cfg)
 		zhtest.AssertNotNil(t, tokenStore)
 	})
 
-	t.Run("missing key set panics", func(t *testing.T) {
-		cfg := Config{
-			Storage: store,
-		}
-		zhtest.AssertPanic(t, func() {
-			NewTokenStore(cfg)
-		})
+	t.Run("missing key set", func(t *testing.T) {
+		_, err := NewTokenStore(Config{Storage: store})
+		zhtest.AssertErrorIs(t, err, ErrMissingKeySet)
 	})
 
-	t.Run("empty key set panics", func(t *testing.T) {
-		emptySet := jwk.NewSet()
-		cfg := Config{
-			KeySet:  emptySet,
-			Storage: store,
-		}
-		zhtest.AssertPanic(t, func() {
-			NewTokenStore(cfg)
-		})
+	t.Run("empty key set", func(t *testing.T) {
+		_, err := NewTokenStore(Config{KeySet: jwk.NewSet(), Storage: store})
+		zhtest.AssertErrorIs(t, err, ErrNoKeys)
 	})
 
-	t.Run("missing store panics", func(t *testing.T) {
-		cfg := Config{
-			KeySet: keySet,
-		}
-		zhtest.AssertPanic(t, func() {
-			NewTokenStore(cfg)
-		})
+	t.Run("missing storage", func(t *testing.T) {
+		_, err := NewTokenStore(Config{KeySet: keySet})
+		zhtest.AssertErrorIs(t, err, ErrMissingStorage)
+	})
+
+	t.Run("storage without claimer", func(t *testing.T) {
+		// Embedding the Storage interface promotes only Get, Set, Delete, and
+		// Close, so the dynamic value's Claim method is hidden.
+		plain := struct{ storage.Storage }{Storage: newTestStorage()}
+
+		_, err := NewTokenStore(Config{KeySet: keySet, Storage: plain})
+		zhtest.AssertErrorIs(t, err, jwtauth.ErrAtomicConsumeNotSupported)
 	})
 }
 
@@ -113,7 +180,7 @@ func TestTokenStore_Generate(t *testing.T) {
 		Issuer:    "test-issuer",
 		Audience:  "test-audience",
 	}
-	tokenStore := NewTokenStore(cfg)
+	tokenStore := mustTokenStore(t, cfg)
 
 	ctx := context.Background()
 
@@ -231,7 +298,7 @@ func TestTokenStore_Validate(t *testing.T) {
 		Algorithm: jwa.HS256(),
 		Storage:   store,
 	}
-	tokenStore := NewTokenStore(cfg)
+	tokenStore := mustTokenStore(t, cfg)
 
 	ctx := context.Background()
 
@@ -268,7 +335,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Issuer:         "expected-issuer",
 			ValidateIssuer: true,
 		}
-		tokenStoreWithIssuer := NewTokenStore(cfgWithIssuer)
+		tokenStoreWithIssuer := mustTokenStore(t, cfgWithIssuer)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -290,7 +357,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Issuer:         "expected-issuer",
 			ValidateIssuer: true,
 		}
-		tokenStoreWithIssuer := NewTokenStore(cfgWithIssuer)
+		tokenStoreWithIssuer := mustTokenStore(t, cfgWithIssuer)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -312,7 +379,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Audience:         "expected-audience",
 			ValidateAudience: true,
 		}
-		tokenStoreWithAudience := NewTokenStore(cfgWithAudience)
+		tokenStoreWithAudience := mustTokenStore(t, cfgWithAudience)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -334,7 +401,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Audience:         "expected-audience",
 			ValidateAudience: true,
 		}
-		tokenStoreWithAudience := NewTokenStore(cfgWithAudience)
+		tokenStoreWithAudience := mustTokenStore(t, cfgWithAudience)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -356,7 +423,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Audience:         "expected-audience",
 			ValidateAudience: true,
 		}
-		tokenStoreWithAudience := NewTokenStore(cfgWithAudience)
+		tokenStoreWithAudience := mustTokenStore(t, cfgWithAudience)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -378,7 +445,7 @@ func TestTokenStore_Validate(t *testing.T) {
 			Audience:         "expected-audience",
 			ValidateAudience: true,
 		}
-		tokenStoreWithAudience := NewTokenStore(cfgWithAudience)
+		tokenStoreWithAudience := mustTokenStore(t, cfgWithAudience)
 
 		claims := map[string]any{
 			"sub": "user123",
@@ -402,7 +469,7 @@ func TestTokenStore_Revoke(t *testing.T) {
 		Algorithm: jwa.HS256(),
 		Storage:   store,
 	}
-	tokenStore := NewTokenStore(cfg)
+	tokenStore := mustTokenStore(t, cfg)
 
 	ctx := context.Background()
 
@@ -468,7 +535,7 @@ func TestCalculateTTL(t *testing.T) {
 		Storage:       store,
 		RevocationTTL: time.Hour,
 	}
-	tokenStore := NewTokenStore(cfg)
+	tokenStore := mustConcreteTokenStore(t, cfg)
 
 	t.Run("calculateTTL with int64 exp", func(t *testing.T) {
 		claims := map[string]any{
@@ -577,7 +644,7 @@ func TestTokenStore_Close(t *testing.T) {
 		Algorithm: jwa.HS256(),
 		Storage:   store,
 	}
-	tokenStore := NewTokenStore(cfg)
+	tokenStore := mustTokenStore(t, cfg)
 
 	err := tokenStore.Close()
 	zhtest.AssertNoError(t, err)
@@ -602,7 +669,7 @@ func TestTokenStore_KeyRotation(t *testing.T) {
 	zhtest.AssertNoError(t, keySet.AddKey(key1))
 	zhtest.AssertNoError(t, keySet.AddKey(key2))
 
-	tokenStore := NewTokenStore(Config{
+	tokenStore := mustTokenStore(t, Config{
 		KeySet:    keySet,
 		Algorithm: jwa.HS256(),
 		Storage:   createTestStorage(),
@@ -655,7 +722,7 @@ func TestTokenStore_KeySelector(t *testing.T) {
 	zhtest.AssertNoError(t, keySet.AddKey(key2))
 
 	var calls int
-	tokenStore := NewTokenStore(Config{
+	tokenStore := mustTokenStore(t, Config{
 		KeySet:    keySet,
 		Algorithm: jwa.HS256(),
 		Storage:   createTestStorage(),
@@ -707,8 +774,8 @@ func TestTokenStore_ValidateTimes(t *testing.T) {
 		return string(signed)
 	}
 
-	newStore := func(disableExpiration, disableNotBefore bool) *TokenStore {
-		return NewTokenStore(Config{
+	newStore := func(disableExpiration, disableNotBefore bool) *tokenStore {
+		return mustConcreteTokenStore(t, Config{
 			KeySet:                      keySet,
 			Algorithm:                   jwa.HS256(),
 			Storage:                     createTestStorage(),
@@ -727,11 +794,12 @@ func TestTokenStore_ValidateTimes(t *testing.T) {
 
 	t.Run("expired token rejected with the documented literal config", func(t *testing.T) {
 		token := sign(t, time.Now().Add(-time.Hour), time.Time{})
-		store := NewTokenStore(Config{
+		store := mustTokenStore(t, Config{
 			KeySet:    keySet,
 			Algorithm: jwa.HS256(),
 			Storage:   createTestStorage(),
 		})
+
 		_, err := store.Validate(ctx, token)
 		zhtest.AssertErrorIs(t, err, ErrTokenExpired)
 	})
@@ -773,21 +841,23 @@ func TestTokenStore_ValidateRequiresExpiration(t *testing.T) {
 
 	t.Run("missing exp rejected by default", func(t *testing.T) {
 		token := sign(t, jwt.NewBuilder().Subject("user123"))
-		store := NewTokenStore(Config{
+		store := mustTokenStore(t, Config{
 			KeySet:  keySet,
 			Storage: createTestStorage(),
 		})
+
 		_, err := store.Validate(ctx, token)
 		zhtest.AssertErrorIs(t, err, ErrMissingExpiration)
 	})
 
 	t.Run("missing exp accepted when expiration validation is disabled", func(t *testing.T) {
 		token := sign(t, jwt.NewBuilder().Subject("user123"))
-		store := NewTokenStore(Config{
+		store := mustTokenStore(t, Config{
 			KeySet:                      keySet,
 			Storage:                     createTestStorage(),
 			DisableExpirationValidation: true,
 		})
+
 		_, err := store.Validate(ctx, token)
 		zhtest.AssertNoError(t, err)
 	})
@@ -795,11 +865,12 @@ func TestTokenStore_ValidateRequiresExpiration(t *testing.T) {
 
 func TestTokenStore_ValidateRequiredClaims(t *testing.T) {
 	keySet := createTestKeySet(t)
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:         keySet,
 		Storage:        createTestStorage(),
 		RequiredClaims: []string{"sub", "iss"},
 	})
+
 	ctx := context.Background()
 
 	t.Run("all required claims present", func(t *testing.T) {
@@ -830,10 +901,11 @@ func TestTokenStore_ValidateRequiredClaims(t *testing.T) {
 
 func TestTokenStore_GenerateExpiration(t *testing.T) {
 	keySet := createTestKeySet(t)
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:  keySet,
 		Storage: createTestStorage(),
 	})
+
 	ctx := context.Background()
 
 	t.Run("ttl adds exp", func(t *testing.T) {
@@ -874,10 +946,11 @@ func TestTokenStore_GenerateExpiration(t *testing.T) {
 
 func TestTokenStore_GenerateNormalizesCoreClaims(t *testing.T) {
 	keySet := createTestKeySet(t)
-	store := NewTokenStore(Config{
+	store := mustTokenStore(t, Config{
 		KeySet:  keySet,
 		Storage: createTestStorage(),
 	})
+
 	ctx := context.Background()
 
 	t.Run("HS256Claims", func(t *testing.T) {
@@ -912,12 +985,13 @@ func TestTokenStore_GenerateNormalizesCoreClaims(t *testing.T) {
 
 func TestTokenStore_RevokeTTL(t *testing.T) {
 	keySet := createTestKeySet(t)
-	backend := newAtomicTestStorage()
-	store := NewTokenStore(Config{
+	backend := newTestStorage()
+	store := mustTokenStore(t, Config{
 		KeySet:        keySet,
 		Storage:       backend,
 		RevocationTTL: time.Hour,
 	})
+
 	ctx := context.Background()
 
 	t.Run("claims without exp use the configured TTL", func(t *testing.T) {
@@ -951,10 +1025,11 @@ func TestTokenStore_RevokeTTL(t *testing.T) {
 	})
 
 	t.Run("default fallback is bounded", func(t *testing.T) {
-		defaultStore := NewTokenStore(Config{
+		defaultStore := mustConcreteTokenStore(t, Config{
 			KeySet:  keySet,
 			Storage: backend,
 		})
+
 		zhtest.AssertEqual(t, 7*24*time.Hour, defaultStore.config.RevocationTTL)
 	})
 }

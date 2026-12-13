@@ -1,12 +1,15 @@
 // Package jwtauth provides a lestrrat-go/jwx implementation of the zerohttp
-// JWT middleware's Store and ConsumingStore interfaces, including validation,
-// signing, revocation, and atomic refresh token consumption. Import it as
-// jwxjwtauth to distinguish it from the core jwtauth package.
+// JWT middleware's Store interface, including validation, signing, revocation,
+// and atomic refresh token consumption. Import it as jwxjwtauth to distinguish
+// it from the core jwtauth package.
 //
-// The storage backend is any storage.Storage implementation. Use storage/redis
-// for production revocation and locking. The caller owns the storage and the
-// Redis client; the store's Close does not close them, so the same backend can
-// be shared with cache, idempotency, and other middleware.
+// The storage backend is any storage.Storage implementation that also
+// implements storage.Claimer. Use storage/redis for production revocation and
+// atomic claims. NewTokenStore returns an error when the backend cannot claim
+// keys, so the returned store always implements jwtauth.Consumer. The caller
+// owns the storage and the Redis client; the store's Close does not close them,
+// so the same backend can be shared with cache, idempotency, and other
+// middleware.
 //
 // # Differences from the core HS256 store
 //
@@ -29,8 +32,8 @@
 // Config.RevocationTTL used when claims have no exp.
 //
 // Revoke revokes both the token and, when a sid is present, the whole session.
-// Consume revokes only the token identified by the claims, matching the core
-// ConsumingStore contract; a revoked session still makes Consume return false.
+// Consume claims only the token identified by the claims, matching the core
+// Consumer contract; a revoked session still makes Consume return false.
 //
 // KeySet may be a static jwk.Set, or KeySetFunc may return a refreshed set for
 // each operation, for example from a jwk.Cache backed by a JWKS endpoint. The
