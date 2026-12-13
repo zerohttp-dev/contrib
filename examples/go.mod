@@ -8,21 +8,21 @@ require (
 	github.com/quic-go/quic-go v0.66.0
 	github.com/quic-go/webtransport-go v0.14.0
 	github.com/redis/go-redis/v9 v9.24.1
-	go.zerohttp.dev/contrib/extensions/autocert/v2 v2.0.0
-	go.zerohttp.dev/contrib/extensions/http3/v2 v2.0.0
-	go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0
-	go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/compress/zstd/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/idempotency/redis/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0
-	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0
-	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0
-	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0
-	go.zerohttp.dev/zerohttp/v2 v2.0.0
+	go.zerohttp.dev/contrib/extensions/autocert/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/extensions/http3/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/compress/zstd/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/idempotency/redis/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0-rc.1
+	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0-rc.1
+	go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.1
 	golang.org/x/crypto v0.61.0
 )
 
