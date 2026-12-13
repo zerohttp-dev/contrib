@@ -419,15 +419,7 @@ func TestReplayer_OnErrorPanicIsRecovered(t *testing.T) {
 
 func TestReplayer_ReplayInvalidID(t *testing.T) {
 	mr := miniredis.RunT(t)
-	errs := make(chan error, 1)
-	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{
-		OnError: func(err error) {
-			select {
-			case errs <- err:
-			default:
-			}
-		},
-	})
+	r, _ := newTestReplayer(t, mr.Addr())
 	r.Store(zsse.Event{Data: []byte("one")})
 	r.Store(zsse.Event{Data: []byte("two")})
 
@@ -436,20 +428,128 @@ func TestReplayer_ReplayInvalidID(t *testing.T) {
 		replayed = append(replayed, event)
 		return nil
 	})
+	if err == nil {
+		t.Fatal("Replay accepted an invalid Last-Event-ID")
+	}
+	if !strings.Contains(err.Error(), "invalid Last-Event-ID") {
+		t.Fatalf("Replay error = %v, want invalid Last-Event-ID", err)
+	}
+	if count != 0 || len(replayed) != 0 {
+		t.Fatalf("Replay sent %d events (count %d), want none", len(replayed), count)
+	}
+}
+
+func TestReplayer_ReplaySkipsBareMillisecondID(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{MaxLen: -1})
+	first := r.Store(zsse.Event{Data: []byte("one")})
+	r.Store(zsse.Event{Data: []byte("two")})
+
+	bare, _, _ := strings.Cut(first.ID, "-")
+	var ids []string
+	count, err := r.Replay(bare, func(event zsse.Event) error {
+		ids = append(ids, event.ID)
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if count != 2 || len(replayed) != 2 {
-		t.Fatalf("Replay sent %d events (count %d), want 2", len(replayed), count)
+	if count != 1 || len(ids) != 1 {
+		t.Fatalf("Replay sent %d events %v, want only the second entry", count, ids)
 	}
+	if ids[0] == first.ID {
+		t.Fatalf("Replay sent the already-seen entry %q", first.ID)
+	}
+}
 
-	select {
-	case err := <-errs:
-		if !strings.Contains(err.Error(), "invalid Last-Event-ID") {
-			t.Fatalf("OnError = %v, want invalid Last-Event-ID", err)
+func TestReplayer_ValidateReplayID(t *testing.T) {
+	mr := miniredis.RunT(t)
+	r, _ := newTestReplayer(t, mr.Addr())
+
+	valid := []string{"", "0-0", "1-0", "1234567890123-7", "42"}
+	for _, id := range valid {
+		if err := r.ValidateReplayID(id); err != nil {
+			t.Errorf("ValidateReplayID(%q) = %v, want nil", id, err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("invalid Last-Event-ID was not reported through OnError")
+	}
+	invalid := []string{"not-an-id", "1-", "-1", "1-2-3", " 1-0"}
+	for _, id := range invalid {
+		if err := r.ValidateReplayID(id); err == nil {
+			t.Errorf("ValidateReplayID(%q) = nil, want an error", id)
+		}
+	}
+}
+
+func TestReplayer_PageSize(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := newTestRedisClient(t, mr.Addr())
+
+	tests := []struct {
+		name          string
+		maxEventBytes int
+		want          int64
+	}{
+		{name: "default", maxEventBytes: 0, want: 4},
+		{name: "small events", maxEventBytes: 128 << 10, want: replayPageSize},
+		{name: "large events", maxEventBytes: 8 << 20, want: 1},
+		{name: "unlimited", maxEventBytes: -1, want: replayPageSize},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewReplayer(client, ReplayerConfig{MaxEventBytes: tt.maxEventBytes})
+			if got := r.pageSize(); got != tt.want {
+				t.Fatalf("pageSize() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReplayGap(t *testing.T) {
+	tests := []struct {
+		name       string
+		after      streamID
+		maxDeleted string
+		want       bool
+	}{
+		{name: "no deletions", after: streamID{ms: 10}, maxDeleted: "0-0", want: false},
+		{name: "deleted before after", after: streamID{ms: 10}, maxDeleted: "9-0", want: false},
+		{name: "deleted at after", after: streamID{ms: 10}, maxDeleted: "10-0", want: false},
+		{name: "deleted after after", after: streamID{ms: 10}, maxDeleted: "11-0", want: true},
+		{name: "missing field", after: streamID{ms: 10}, maxDeleted: "", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := replayGap(tt.after, tt.maxDeleted); got != tt.want {
+				t.Fatalf("replayGap(%v, %q) = %v, want %v", tt.after, tt.maxDeleted, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTrimmedGap(t *testing.T) {
+	tests := []struct {
+		name         string
+		after        streamID
+		firstID      string
+		entriesAdded int64
+		length       int64
+		want         bool
+	}{
+		{name: "no removals", after: streamID{ms: 10}, firstID: "10-0", entriesAdded: 5, length: 5, want: false},
+		{name: "removed before after", after: streamID{ms: 10}, firstID: "5-0", entriesAdded: 10, length: 5, want: false},
+		{name: "removed at after", after: streamID{ms: 10}, firstID: "10-0", entriesAdded: 10, length: 5, want: false},
+		{name: "removed after after", after: streamID{ms: 5}, firstID: "10-0", entriesAdded: 10, length: 5, want: true},
+		{name: "empty after removals", after: streamID{ms: 5}, firstID: "", entriesAdded: 10, length: 0, want: true},
+		{name: "metadata missing", after: streamID{ms: 5}, firstID: "", entriesAdded: 0, length: 3, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := trimmedGap(tt.after, tt.firstID, tt.entriesAdded, tt.length)
+			if got != tt.want {
+				t.Fatalf("trimmedGap(%v, %q, %d, %d) = %v, want %v",
+					tt.after, tt.firstID, tt.entriesAdded, tt.length, got, tt.want)
+			}
+		})
 	}
 }
 
