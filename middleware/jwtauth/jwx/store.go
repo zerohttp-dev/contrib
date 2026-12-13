@@ -1,34 +1,41 @@
-package jwtauth
+package jwx
 
 import (
 	"context"
 	"fmt"
 	"time"
 
-	"github.com/alexferl/zerohttp/storage"
+	"go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
+	"go.zerohttp.dev/zerohttp/v2/storage"
 )
 
-// StorageAdapter wraps storage.Storage to provide token revocation functionality.
-// This adapter allows jwtauth to use any storage backend that implements storage.Storage
-// (e.g., Redis, PostgreSQL, in-memory) for token revocation.
+// StorageAdapter wraps storage.Storage to provide token revocation and atomic
+// consumption. This adapter allows jwtauth to use any storage backend that
+// implements storage.Storage (e.g. Redis, PostgreSQL, in-memory) for token
+// revocation.
 //
-// The adapter handles key namespacing with prefixes for tokens and sessions.
+// The backend must implement storage.Claimer. ClaimToken uses Claim, which
+// makes refresh token consumption atomic without a lock. RevokeToken,
+// RevokeSession, IsTokenRevoked, and IsSessionRevoked use the ordinary Set and
+// Get operations.
+//
+// The adapter does not close the backend. The caller that created the backend
+// owns it and can share it with other middleware.
 //
 // Example usage:
 //
-//	// Create Redis storage
 //	redisStorage := redisstorage.New(redisClient, redisstorage.Config{
 //	    KeyPrefix: "app:",
 //	})
 //
-//	// Create config with storage
 //	cfg := jwtauth.Config{
 //	    KeySet:  keySet,
 //	    Storage: redisStorage,
 //	}
-//	store := jwtauth.NewTokenStore(cfg)
+//	store, err := jwtauth.NewTokenStore(cfg)
 type StorageAdapter struct {
 	storage storage.Storage
+	claimer storage.Claimer
 	prefix  string
 }
 
@@ -46,10 +53,22 @@ var DefaultStorageAdapterConfig = StorageAdapterConfig{
 
 // NewStorageAdapter creates a StorageAdapter from a storage.Storage backend.
 //
+// The backend must implement storage.Claimer. It returns
+// jwtauth.ErrAtomicConsumeNotSupported when it does not, so a store that
+// cannot enforce single-use consumption is rejected before the first request.
+//
 // Configuration is applied via variadic StorageAdapterConfig (allowing inline construction).
 // If no config is provided, defaults are used.
 // If multiple configs are provided, the first one is used.
-func NewStorageAdapter(s storage.Storage, cfg ...StorageAdapterConfig) *StorageAdapter {
+func NewStorageAdapter(s storage.Storage, cfg ...StorageAdapterConfig) (*StorageAdapter, error) {
+	if s == nil {
+		return nil, storage.ErrNilStorage
+	}
+	claimer, ok := s.(storage.Claimer)
+	if !ok {
+		return nil, jwtauth.ErrAtomicConsumeNotSupported
+	}
+
 	c := DefaultStorageAdapterConfig
 	if len(cfg) > 0 {
 		userCfg := cfg[0]
@@ -59,8 +78,9 @@ func NewStorageAdapter(s storage.Storage, cfg ...StorageAdapterConfig) *StorageA
 	}
 	return &StorageAdapter{
 		storage: s,
+		claimer: claimer,
 		prefix:  c.KeyPrefix,
-	}
+	}, nil
 }
 
 func (a *StorageAdapter) tokenKey(key string) string {
@@ -99,7 +119,8 @@ func (a *StorageAdapter) IsSessionRevoked(ctx context.Context, sid string) (bool
 	return found, nil
 }
 
-// Close closes the underlying storage.
-func (a *StorageAdapter) Close() error {
-	return a.storage.Close()
+// ClaimToken atomically claims a token for consumption. It returns true only
+// for the caller that created the token marker.
+func (a *StorageAdapter) ClaimToken(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	return a.claimer.Claim(ctx, a.tokenKey(key), []byte("1"), ttl)
 }

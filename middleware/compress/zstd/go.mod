@@ -1,8 +1,8 @@
-module github.com/alexferl/zerohttp-contrib/middleware/compress/zstd
+module go.zerohttp.dev/contrib/middleware/compress/zstd/v2
 
 go 1.27.0
 
 require (
-	github.com/alexferl/zerohttp v1.7.0
 	github.com/klauspost/compress v1.20.5
+	go.zerohttp.dev/zerohttp/v2 v2.0.0
 )

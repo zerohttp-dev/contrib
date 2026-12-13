@@ -2,19 +2,20 @@
 package webtransport
 
 import (
-	"context"
 	"crypto/tls"
 
-	zautocert "github.com/alexferl/zerohttp/extensions/autocert"
-	zwebtransport "github.com/alexferl/zerohttp/extensions/webtransport"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
+	zautocert "go.zerohttp.dev/zerohttp/v2/extensions/autocert"
+	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
+	zwebtransport "go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
 )
 
 var (
 	_ zwebtransport.Server              = (*Server)(nil)
 	_ zwebtransport.ServerWithAutocert  = (*Server)(nil)
 	_ zwebtransport.ServerWithTLSConfig = (*Server)(nil)
+	_ zwebtransport.ServerWithHTTP3     = (*Server)(nil)
 )
 
 // Server wraps webtransport.Server to implement zerohttp's Server interface.
@@ -47,14 +48,17 @@ func (s *Server) ListenAndServeTLS(certFile, keyFile string) error {
 	return s.Server.ListenAndServeTLS(certFile, keyFile)
 }
 
-// Shutdown gracefully shuts down the WebTransport server.
-func (s *Server) Shutdown(ctx context.Context) error {
-	return s.H3.Shutdown(ctx)
-}
-
-// Close immediately closes the WebTransport server.
+// Close stops the WebTransport server, terminates open sessions, and closes
+// the underlying HTTP/3 server. webtransport-go has no graceful shutdown.
 func (s *Server) Close() error {
 	return s.Server.Close()
+}
+
+// HTTP3Server returns the HTTP/3 server the WebTransport server runs on.
+// zerohttp uses it to recognize an HTTP/3 server shared with the HTTP/3
+// extension and start it once.
+func (s *Server) HTTP3Server() zhttp3.Server {
+	return s.H3
 }
 
 // GetTLSConfig returns the WebTransport server's TLS config, or nil if it has
@@ -82,6 +86,9 @@ func (s *Server) SetTLSConfig(cfg *tls.Config) {
 // responsible for configuring GetCertificate and NextProtos).
 // If not set, a TLSConfig with autocert settings will be created.
 func (s *Server) ListenAndServeTLSWithAutocert(manager zautocert.Manager) error {
+	if manager == nil {
+		panic("webtransport: manager cannot be nil")
+	}
 	if s.H3.TLSConfig == nil {
 		s.H3.TLSConfig = &tls.Config{
 			GetCertificate: manager.GetCertificate,

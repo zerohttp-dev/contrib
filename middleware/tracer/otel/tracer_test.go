@@ -5,85 +5,14 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/alexferl/zerohttp/trace"
-	"github.com/alexferl/zerohttp/zhtest"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	otelTrace "go.opentelemetry.io/otel/trace"
+	"go.zerohttp.dev/zerohttp/v2/trace"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
-
-func TestNewHTTPDefault(t *testing.T) {
-	t.Run("creates tracer with valid endpoint (insecure)", func(t *testing.T) {
-		// Use a local endpoint that won't actually be called during this test
-		ctx := context.Background()
-		tracer, shutdown, err := NewHTTPDefault(ctx, "test-service", "localhost:4318", true)
-
-		// The exporter is created synchronously but connection happens later
-		// So this should succeed even if the endpoint isn't reachable
-		zhtest.AssertNoError(t, err)
-		zhtest.AssertNotNil(t, tracer)
-		zhtest.AssertNotNil(t, shutdown)
-
-		// Clean up
-		if shutdown != nil {
-			shutdown()
-		}
-	})
-
-	t.Run("creates tracer with valid endpoint (secure)", func(t *testing.T) {
-		// Use a local endpoint that won't actually be called during this test
-		ctx := context.Background()
-		tracer, shutdown, err := NewHTTPDefault(ctx, "test-service", "localhost:4318", false)
-
-		// The exporter is created synchronously but connection happens later
-		// So this should succeed even if the endpoint isn't reachable
-		zhtest.AssertNoError(t, err)
-		zhtest.AssertNotNil(t, tracer)
-		zhtest.AssertNotNil(t, shutdown)
-
-		// Clean up
-		if shutdown != nil {
-			shutdown()
-		}
-	})
-}
-
-func TestNewGRPCDefault(t *testing.T) {
-	t.Run("creates tracer with valid endpoint (insecure)", func(t *testing.T) {
-		// Use a local endpoint that won't actually be called during this test
-		ctx := context.Background()
-		tracer, shutdown, err := NewGRPCDefault(ctx, "test-service", "localhost:4317", true)
-
-		// The exporter is created synchronously but connection happens later
-		// So this should succeed even if the endpoint isn't reachable
-		zhtest.AssertNoError(t, err)
-		zhtest.AssertNotNil(t, tracer)
-		zhtest.AssertNotNil(t, shutdown)
-
-		// Clean up
-		if shutdown != nil {
-			shutdown()
-		}
-	})
-
-	t.Run("creates tracer with valid endpoint (secure)", func(t *testing.T) {
-		// Use a local endpoint that won't actually be called during this test
-		ctx := context.Background()
-		tracer, shutdown, err := NewGRPCDefault(ctx, "test-service", "localhost:4317", false)
-
-		// The exporter is created synchronously but connection happens later
-		// So this should succeed even if the endpoint isn't reachable
-		zhtest.AssertNoError(t, err)
-		zhtest.AssertNotNil(t, tracer)
-		zhtest.AssertNotNil(t, shutdown)
-
-		// Clean up
-		if shutdown != nil {
-			shutdown()
-		}
-	})
-}
 
 func TestNew(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
@@ -92,10 +21,23 @@ func TestNew(t *testing.T) {
 	)
 
 	otelTracer := provider.Tracer("test")
-	tracer := New(otelTracer)
+	tracer := mustNew(t, otelTracer)
 
 	zhtest.AssertNotNil(t, tracer)
 	zhtest.AssertNotNil(t, tracer.tracer)
+}
+
+func TestNew_Nil(t *testing.T) {
+	tracer, err := New(nil)
+	zhtest.AssertErrorIs(t, err, ErrNilTracer)
+	zhtest.AssertTrue(t, tracer == nil)
+}
+
+func mustNew(t *testing.T, otelTracer otelTrace.Tracer) *Tracer {
+	t.Helper()
+	tracer, err := New(otelTracer)
+	zhtest.AssertNoError(t, err)
+	return tracer
 }
 
 func TestTracer_Start(t *testing.T) {
@@ -105,7 +47,7 @@ func TestTracer_Start(t *testing.T) {
 	)
 
 	otelTracer := provider.Tracer("test")
-	tracer := New(otelTracer)
+	tracer := mustNew(t, otelTracer)
 
 	ctx := context.Background()
 	_, span := tracer.Start(ctx, "test-span")
@@ -124,7 +66,7 @@ func TestTracer_Start_AppliesOptionsAndContext(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
 	)
-	tracer := New(provider.Tracer("test"))
+	tracer := mustNew(t, provider.Tracer("test"))
 
 	ctx, span := tracer.Start(context.Background(), "test-span",
 		trace.WithAttributes(
@@ -151,7 +93,7 @@ func TestTracer_Start_LinksTraceparent(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
 	)
-	tracer := New(provider.Tracer("test"))
+	tracer := mustNew(t, provider.Tracer("test"))
 
 	tc := trace.TraceContext{
 		TraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
@@ -172,12 +114,54 @@ func TestTracer_Start_LinksTraceparent(t *testing.T) {
 	zhtest.AssertTrue(t, spans[0].SpanContext.IsSampled())
 }
 
+func TestTracer_Start_KeepsActiveSpanAsParent(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSyncer(exporter),
+	)
+	tracer := mustNew(t, provider.Tracer("test"))
+
+	tc := trace.TraceContext{
+		TraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:  "00f067aa0ba902b7",
+		Flags:   1,
+	}
+	ctx := trace.ContextWithTraceContext(context.Background(), tc)
+
+	parentCtx, parent := tracer.Start(ctx, "parent")
+	_, child := tracer.Start(parentCtx, "child")
+	child.End()
+	parent.End()
+
+	var parentSpan, childSpan tracetest.SpanStub
+	for _, span := range exporter.GetSpans() {
+		switch span.Name {
+		case "parent":
+			parentSpan = span
+		case "child":
+			childSpan = span
+		}
+	}
+	zhtest.AssertNotNil(t, parentSpan)
+	zhtest.AssertNotNil(t, childSpan)
+
+	// The parent still joins the caller's trace.
+	zhtest.AssertEqual(t, tc.TraceID, parentSpan.SpanContext.TraceID().String())
+	zhtest.AssertTrue(t, parentSpan.Parent.IsRemote())
+
+	// The child must stay parented to the active span, not to the incoming
+	// caller's span context.
+	zhtest.AssertEqual(t, tc.TraceID, childSpan.SpanContext.TraceID().String())
+	zhtest.AssertFalse(t, childSpan.Parent.IsRemote())
+	zhtest.AssertEqual(t, parentSpan.SpanContext.SpanID(), childSpan.Parent.SpanID())
+}
+
 func TestTracer_Start_IgnoresInvalidTraceContext(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
 	)
-	tracer := New(provider.Tracer("test"))
+	tracer := mustNew(t, provider.Tracer("test"))
 
 	ctx := trace.ContextWithTraceContext(context.Background(), trace.TraceContext{
 		TraceID: "not-hex",
@@ -197,7 +181,7 @@ func TestSpan_RecordError_AppliesOptions(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithSyncer(exporter),
 	)
-	tracer := New(provider.Tracer("test"))
+	tracer := mustNew(t, provider.Tracer("test"))
 
 	_, span := tracer.Start(context.Background(), "test-span")
 	span.RecordError(errors.New("boom"),
@@ -227,7 +211,7 @@ func TestSpan_End(t *testing.T) {
 	)
 
 	otelTracer := provider.Tracer("test")
-	tracer := New(otelTracer)
+	tracer := mustNew(t, otelTracer)
 
 	ctx := context.Background()
 	_, span := tracer.Start(ctx, "test-span")
@@ -272,7 +256,7 @@ func TestSpan_SetStatus(t *testing.T) {
 			)
 
 			otelTracer := provider.Tracer("test")
-			tracer := New(otelTracer)
+			tracer := mustNew(t, otelTracer)
 
 			ctx := context.Background()
 			_, span := tracer.Start(ctx, "test-span")
@@ -293,7 +277,7 @@ func TestSpan_RecordError(t *testing.T) {
 	)
 
 	otelTracer := provider.Tracer("test")
-	tracer := New(otelTracer)
+	tracer := mustNew(t, otelTracer)
 
 	ctx := context.Background()
 	_, span := tracer.Start(ctx, "test-span")
@@ -317,7 +301,7 @@ func TestSpan_SetAttributes(t *testing.T) {
 	)
 
 	otelTracer := provider.Tracer("test")
-	tracer := New(otelTracer)
+	tracer := mustNew(t, otelTracer)
 
 	ctx := context.Background()
 	_, span := tracer.Start(ctx, "test-span")

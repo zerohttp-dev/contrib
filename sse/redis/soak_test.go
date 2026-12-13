@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/httpx"
-	zsse "github.com/alexferl/zerohttp/sse"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
+	zsse "go.zerohttp.dev/zerohttp/v2/sse"
 )
 
 // soakDuration returns how long the churn soak runs. CI uses the default; set
@@ -141,7 +141,7 @@ func TestIntegration_SoakChurn(t *testing.T) {
 					replayReq := httptest.NewRequest(http.MethodGet, "/events", nil)
 					replayReq.Header.Set(httpx.HeaderLastEventId, stored.ID)
 					replayRec := newSyncRecorder()
-					stream, err := b.WithReplay(replayRec, replayReq, replayer, topic)
+					stream, err := b.WithReplay(replayRec, replayReq, replayer, "soak", topic)
 					if err != nil {
 						errs <- err
 						_ = conn.Close()

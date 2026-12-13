@@ -11,7 +11,7 @@
 //
 // Installation:
 //
-//	go get github.com/alexferl/zerohttp-contrib/extensions/http3
+//	go get go.zerohttp.dev/contrib/extensions/http3/v2
 //
 // See https://github.com/quic-go/quic-go for more information about QUIC and HTTP/3.
 package http3

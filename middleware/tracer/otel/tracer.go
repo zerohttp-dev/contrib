@@ -2,19 +2,16 @@ package tracer
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
-	"github.com/alexferl/zerohttp/trace"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	"go.opentelemetry.io/otel/sdk/resource"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	otelTrace "go.opentelemetry.io/otel/trace"
+	"go.zerohttp.dev/zerohttp/v2/trace"
 )
+
+// ErrNilTracer is returned by New when tracer is nil.
+var ErrNilTracer = errors.New("tracer: nil OpenTelemetry tracer")
 
 // Tracer wraps OpenTelemetry tracer for zerohttp.
 type Tracer struct {
@@ -22,88 +19,31 @@ type Tracer struct {
 }
 
 // New creates a new Tracer wrapping the provided OpenTelemetry tracer.
-func New(tracer otelTrace.Tracer) *Tracer {
-	return &Tracer{tracer: tracer}
-}
-
-// NewHTTPDefault creates a new Tracer with default OTLP HTTP exporter setup.
-// It configures a tracer provider with the given service name and endpoint.
-// Returns the tracer, a shutdown function to flush and close the provider, and any error.
-func NewHTTPDefault(ctx context.Context, serviceName, endpoint string, insecure bool) (*Tracer, func(), error) {
-	opts := []otlptracehttp.Option{
-		otlptracehttp.WithEndpoint(endpoint),
+// It returns ErrNilTracer when tracer is nil.
+func New(tracer otelTrace.Tracer) (*Tracer, error) {
+	if tracer == nil {
+		return nil, ErrNilTracer
 	}
-	if insecure {
-		opts = append(opts, otlptracehttp.WithInsecure())
-	}
-	exporter, err := otlptracehttp.New(ctx, opts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create trace exporter: %w", err)
-	}
-
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceNameKey.String(serviceName),
-		)),
-	)
-
-	otel.SetTracerProvider(provider)
-
-	tracer := provider.Tracer("zerohttp")
-	shutdown := func() {
-		_ = provider.Shutdown(ctx)
-	}
-
-	return New(tracer), shutdown, nil
-}
-
-// NewGRPCDefault creates a new Tracer with default OTLP gRPC exporter setup.
-// It configures a tracer provider with the given service name and endpoint.
-// Returns the tracer, a shutdown function to flush and close the provider, and any error.
-func NewGRPCDefault(ctx context.Context, serviceName, endpoint string, insecure bool) (*Tracer, func(), error) {
-	opts := []otlptracegrpc.Option{
-		otlptracegrpc.WithEndpoint(endpoint),
-	}
-	if insecure {
-		opts = append(opts, otlptracegrpc.WithInsecure())
-	}
-	exporter, err := otlptracegrpc.New(ctx, opts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create trace exporter: %w", err)
-	}
-
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceNameKey.String(serviceName),
-		)),
-	)
-
-	otel.SetTracerProvider(provider)
-
-	tracer := provider.Tracer("zerohttp")
-	shutdown := func() {
-		_ = provider.Shutdown(ctx)
-	}
-
-	return New(tracer), shutdown, nil
+	return &Tracer{tracer: tracer}, nil
 }
 
 // Start creates a new span and returns the updated context.
 //
 // If ctx carries a zerohttp trace context (for example the one extracted from
-// an incoming traceparent header by zerohttp's tracer middleware), it is
-// converted to an OpenTelemetry remote parent so the new span joins the
-// caller's trace. Attributes supplied through trace.WithAttributes are applied
-// to the span, and the returned context contains both the OpenTelemetry span
-// and the zerohttp span.
+// an incoming traceparent header by zerohttp's tracer middleware) and has no
+// active OpenTelemetry span, the trace context is converted to an
+// OpenTelemetry remote parent so the new span joins the caller's trace. When
+// ctx already carries an active span, that span stays the parent; otherwise a
+// nested Start would detach the child from its actual parent and re-parent it
+// to the incoming caller. Attributes supplied through trace.WithAttributes are
+// applied to the span, and the returned context contains both the
+// OpenTelemetry span and the zerohttp span.
 func (t *Tracer) Start(ctx context.Context, name string, opts ...trace.SpanOption) (context.Context, trace.Span) {
-	if tc, ok := trace.TraceContextFromContext(ctx); ok {
-		if sc := spanContextFromTraceContext(tc); sc.IsValid() {
-			ctx = otelTrace.ContextWithSpanContext(ctx, sc)
+	if !otelTrace.SpanContextFromContext(ctx).IsValid() {
+		if tc, ok := trace.TraceContextFromContext(ctx); ok {
+			if sc := spanContextFromTraceContext(tc); sc.IsValid() {
+				ctx = otelTrace.ContextWithSpanContext(ctx, sc)
+			}
 		}
 	}
 

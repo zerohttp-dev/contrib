@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
-	"github.com/alexferl/zerohttp"
-	brotlicompress "github.com/alexferl/zerohttp-contrib/middleware/compress/brotli"
-	zstdcompress "github.com/alexferl/zerohttp-contrib/middleware/compress/zstd"
-	"github.com/alexferl/zerohttp/httpx"
-	zcompress "github.com/alexferl/zerohttp/middleware/compress"
+	"go.zerohttp.dev/contrib/middleware/compress/brotli/v2"
+	"go.zerohttp.dev/contrib/middleware/compress/zstd/v2"
+	"go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
+	zcompress "go.zerohttp.dev/zerohttp/v2/middleware/compress"
 )
 
 func main() {
@@ -26,8 +27,8 @@ func main() {
 			zcompress.Deflate,
 		},
 		Providers: []zcompress.Provider{
-			brotlicompress.Provider{},
-			zstdcompress.Provider{},
+			brotli.Provider{},
+			zstd.Provider{},
 		},
 	}))
 
@@ -52,7 +53,7 @@ func main() {
 	}))
 
 	app.GET("/api/data", zerohttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zerohttp.R.JSON(w, http.StatusOK, zerohttp.M{
+		return zerohttp.Render.JSON(w, http.StatusOK, zerohttp.M{
 			"message": "This JSON response is automatically compressed",
 			"data": []string{
 				"item1", "item2", "item3", "item4", "item5",
@@ -61,5 +62,5 @@ func main() {
 		})
 	}))
 
-	log.Fatal(app.Start())
+	log.Fatal(app.Start(context.Background()))
 }

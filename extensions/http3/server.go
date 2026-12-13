@@ -6,15 +6,16 @@ import (
 	"crypto/tls"
 	"net/http"
 
-	zautocert "github.com/alexferl/zerohttp/extensions/autocert"
-	zhttp3 "github.com/alexferl/zerohttp/extensions/http3"
 	"github.com/quic-go/quic-go/http3"
+	zautocert "go.zerohttp.dev/zerohttp/v2/extensions/autocert"
+	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 )
 
 var (
-	_ zhttp3.Server              = (*Server)(nil)
-	_ zhttp3.ServerWithAutocert  = (*Server)(nil)
-	_ zhttp3.ServerWithTLSConfig = (*Server)(nil)
+	_ zhttp3.Server               = (*Server)(nil)
+	_ zhttp3.ServerWithAutocert   = (*Server)(nil)
+	_ zhttp3.ServerWithTLSConfig  = (*Server)(nil)
+	_ zhttp3.ServerWithUnderlying = (*Server)(nil)
 )
 
 // Server wraps quic-go's http3.Server to implement zerohttp's Server interface.
@@ -23,6 +24,11 @@ type Server struct {
 }
 
 // New creates a new HTTP/3 server adapter.
+//
+// handler may be nil when it is set later through the embedded
+// http3.Server's Handler field. That is the usual pattern when the handler is
+// the zerohttp app, which does not exist until after the server is injected
+// through Config.
 func New(addr string, handler http.Handler) *Server {
 	return &Server{
 		Server: &http3.Server{
@@ -30,6 +36,12 @@ func New(addr string, handler http.Handler) *Server {
 			Handler: handler,
 		},
 	}
+}
+
+// UnderlyingServer returns the wrapped quic-go HTTP/3 server. zerohttp uses it
+// to recognize a WebTransport server that runs on the same server.
+func (s *Server) UnderlyingServer() zhttp3.Server {
+	return s.Server
 }
 
 // ListenAndServeTLS starts the HTTP/3 server with the provided certificate and key.
@@ -83,6 +95,9 @@ func (s *Server) SetTLSConfig(cfg *tls.Config) {
 // responsible for configuring GetCertificate and NextProtos).
 // If not set, a TLSConfig with autocert settings will be created.
 func (s *Server) ListenAndServeTLSWithAutocert(manager zautocert.Manager) error {
+	if manager == nil {
+		panic("http3: manager cannot be nil")
+	}
 	if s.TLSConfig == nil {
 		s.TLSConfig = &tls.Config{
 			GetCertificate: manager.GetCertificate,
@@ -93,25 +108,29 @@ func (s *Server) ListenAndServeTLSWithAutocert(manager zautocert.Manager) error 
 }
 
 // NewWithAutocert creates a new HTTP/3 server pre-configured for autocert.
-// This is a convenience function for use with StartAutoTLS.
-// If the server already has a TLSConfig set, it will be used as-is.
+// It panics when manager is nil.
+//
 // Example:
 //
 //	mgr := autocert.New(autocert.DirCache("/var/cache/certs"), []string{"example.com"})
+//	h3 := http3.NewWithAutocert(":443", nil, mgr)
 //	app := zerohttp.New(zerohttp.Config{
-//	    TLS:        zerohttp.TLSConfig{Addr: ":443"},
-//	    Extensions: zerohttp.ExtensionsConfig{AutocertManager: mgr},
+//	    TLS: zerohttp.TLSConfig{Addr: ":443"},
+//	    Extensions: zerohttp.ExtensionsConfig{
+//	        AutocertManager: mgr,
+//	        HTTP3Server:     h3,
+//	    },
 //	})
-//	h3 := http3.NewWithAutocert(":443", app, mgr)
-//	app.SetHTTP3Server(h3)
-//	app.StartAutoTLS()
+//	h3.Handler = app
+//	app.Start(ctx)
 func NewWithAutocert(addr string, handler http.Handler, manager zautocert.Manager) *Server {
+	if manager == nil {
+		panic("http3: manager cannot be nil")
+	}
 	s := New(addr, handler)
-	if s.TLSConfig == nil {
-		s.TLSConfig = &tls.Config{
-			GetCertificate: manager.GetCertificate,
-			NextProtos:     []string{"h3"},
-		}
+	s.TLSConfig = &tls.Config{
+		GetCertificate: manager.GetCertificate,
+		NextProtos:     []string{"h3"},
 	}
 	return s
 }

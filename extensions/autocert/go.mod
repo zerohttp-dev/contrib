@@ -1,13 +1,13 @@
-module github.com/alexferl/zerohttp-contrib/extensions/autocert
+module go.zerohttp.dev/contrib/extensions/autocert/v2
 
 go 1.27.0
 
 require (
-	github.com/alexferl/zerohttp v1.7.0
-	golang.org/x/crypto v0.60.0
+	go.zerohttp.dev/zerohttp/v2 v2.0.0
+	golang.org/x/crypto v0.61.0
 )
 
 require (
-	golang.org/x/net v0.63.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

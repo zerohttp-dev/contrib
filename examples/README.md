@@ -1,32 +1,31 @@
-# zerohttp-contrib Examples
+# zerohttp contrib examples
 
-This directory contains example applications demonstrating how to use the adapters and extensions in zerohttp-contrib.
+Runnable examples for the optional extensions and middleware adapters in [zerohttp contrib](../README.md).
 
-Each example has its own `go.mod` file since they depend on third-party libraries.
+All examples share one Go module, `go.zerohttp.dev/contrib/examples`. The module uses the leaf modules in this repository and the core `go.zerohttp.dev/zerohttp/v2` module.
 
-## Directory Structure
+## Prerequisites
 
-### `adapters/` - Interface Adapters
+While zerohttp v2 is unreleased, the examples build against a local core checkout. From the repository root:
 
-Examples showing how to integrate with external libraries via adapters.
+```bash
+make workspace
+```
 
-- [**`huma/`**](adapters/huma/) - OpenAPI 3.1 API with Huma
-- [**`zerolog/`**](adapters/zerolog/) - Structured logging with zerolog
+This creates a local `go.work` that includes every module and the core checkout at `../zerohttp`.
 
-### `extensions/` - Protocol Extensions
+## Directory structure
 
-Examples demonstrating protocol extensions that require third-party libraries.
+### `extensions/`
 
 - [**`autocert/`**](extensions/autocert/) - Automatic TLS via Let's Encrypt
 - [**`http3/`**](extensions/http3/) - HTTP/3 and QUIC support
-- [**`http3_autocert/`**](extensions/http3_autocert/) - HTTP/3 with AutoTLS
+- [**`http3_autocert/`**](extensions/http3_autocert/) - HTTP/3 with automatic TLS
 - [**`websocket/`**](extensions/websocket/) - WebSocket support
 - [**`webtransport/`**](extensions/webtransport/) - WebTransport protocol
-- [**`webtransport_autocert/`**](extensions/webtransport_autocert/) - WebTransport with AutoTLS
+- [**`webtransport_autocert/`**](extensions/webtransport_autocert/) - WebTransport with automatic TLS
 
-### `middleware/` - Middleware with External Dependencies
-
-Examples of middleware that integrate with external libraries.
+### `middleware/`
 
 - [**`cache/`**](middleware/cache/) - Redis-backed HTTP caching
 - [**`compress/`**](middleware/compress/) - Brotli and Zstd compression
@@ -35,44 +34,33 @@ Examples of middleware that integrate with external libraries.
 - [**`ratelimit/`**](middleware/ratelimit/) - Redis-backed rate limiting
 - [**`tracer/`**](middleware/tracer/) - OpenTelemetry tracing
 
-## Running Examples
+### `sse/`
 
-All examples in this directory have their own `go.mod` files and require external dependencies.
+- [**`redis/`**](sse/redis/) - Redis-backed SSE broadcasting
+
+## Running examples
+
+From this directory:
 
 ```bash
-cd <example-directory>
-go mod tidy
-go run .
+go run ./extensions/websocket
 ```
 
 For example:
 
 ```bash
-cd adapters/zerolog
-go mod tidy
-go run .
+cd examples
+go run ./middleware/cache
 ```
 
-## Common Patterns
+## Common patterns
 
-### Using an Adapter
+### Using an extension
 
 ```go
 import (
-    zh "github.com/alexferl/zerohttp"
-    zclog "github.com/alexferl/zerohttp-contrib/adapters/zerolog"
-)
-
-logger := zclog.NewConsole()
-app := zh.New(zh.Config{Logger: logger})
-```
-
-### Using an Extension
-
-```go
-import (
-    zh "github.com/alexferl/zerohttp"
-    zcws "github.com/alexferl/zerohttp-contrib/extensions/websocket"
+    zh "go.zerohttp.dev/zerohttp/v2"
+    zcws "go.zerohttp.dev/contrib/extensions/websocket/v2"
 )
 
 app := zh.New(zh.Config{
@@ -82,15 +70,15 @@ app := zh.New(zh.Config{
 })
 ```
 
-### Using Middleware with External Store
+### Using middleware with an external store
 
 ```go
 import (
     "time"
 
-    zh "github.com/alexferl/zerohttp"
-    zratelimit "github.com/alexferl/zerohttp/middleware/ratelimit"
-    redisratelimit "github.com/alexferl/zerohttp-contrib/middleware/ratelimit/redis"
+    zh "go.zerohttp.dev/zerohttp/v2"
+    zratelimit "go.zerohttp.dev/zerohttp/v2/middleware/ratelimit"
+    redisratelimit "go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2"
     "github.com/redis/go-redis/v9"
 )
 
@@ -109,4 +97,4 @@ app.Use(zratelimit.New(zratelimit.Config{
 }))
 ```
 
-See individual example directories for complete, runnable code.
+See each example directory for complete, runnable code.

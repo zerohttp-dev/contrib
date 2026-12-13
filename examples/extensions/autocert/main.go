@@ -1,11 +1,12 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
-	zh "github.com/alexferl/zerohttp"
-	zcautocert "github.com/alexferl/zerohttp-contrib/extensions/autocert"
+	zcautocert "go.zerohttp.dev/contrib/extensions/autocert/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
 	"golang.org/x/crypto/acme/autocert"
 )
 
@@ -23,7 +24,9 @@ func main() {
 
 	app := zh.New(
 		zh.Config{
-			Addr: ":80", // HTTP port for ACME challenges
+			HTTP: zh.HTTPConfig{
+				Addr: ":80", // HTTP port for ACME challenges
+			},
 			TLS: zh.TLSConfig{
 				Addr: ":443", // HTTPS port
 			},
@@ -34,13 +37,14 @@ func main() {
 	)
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, 200, zh.M{
+		return zh.Render.JSON(w, 200, zh.M{
 			"message": "Hello, Auto TLS World!",
 			"tls":     r.TLS != nil,
 			"host":    r.Host,
 		})
 	}))
 
-	// StartAutoTLS handles both HTTP (for ACME challenges + redirects) and HTTPS
-	log.Fatal(app.StartAutoTLS())
+	// Start serves HTTP (for ACME challenges + redirects), HTTPS, and HTTP/3
+	// automatically when it detects the autocert manager.
+	log.Fatal(app.Start(context.Background()))
 }

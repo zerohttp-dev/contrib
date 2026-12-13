@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	zsse "github.com/alexferl/zerohttp/sse"
+	zsse "go.zerohttp.dev/zerohttp/v2/sse"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -497,7 +497,7 @@ func TestReport(t *testing.T) {
 	b.onError = func(err error) { got = err }
 	want := errors.New("reported")
 	b.report(want)
-	if got != want {
+	if !errors.Is(got, want) {
 		t.Fatalf("reported error = %v, want %v", got, want)
 	}
 }

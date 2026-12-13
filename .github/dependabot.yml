@@ -2,21 +2,27 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directories:
-      - "/adapters/*"
-      - "/config"
-      - "/extensions/*"
-      - "/middleware/*"
-      - "/storage"
-      - "/examples/adapters/*"
-      - "/examples/extensions/*"
-      - "/examples/middleware/*"
+      - "/examples"
+      - "/extensions/autocert"
+      - "/extensions/http3"
+      - "/extensions/websocket"
+      - "/extensions/webtransport"
+      - "/middleware/cache/redis"
+      - "/middleware/compress/brotli"
+      - "/middleware/compress/zstd"
+      - "/middleware/idempotency/redis"
+      - "/middleware/jwtauth/jwx"
+      - "/middleware/ratelimit/redis"
+      - "/middleware/tracer/otel"
+      - "/sse/redis"
+      - "/storage/redis"
     schedule:
       interval: weekly
     open-pull-requests-limit: 20
     groups:
       zerohttp:
         patterns:
-          - "github.com/alexferl/zerohttp*"
+          - "go.zerohttp.dev/**"
         group-by: dependency-name
 
   - package-ecosystem: github-actions

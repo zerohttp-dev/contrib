@@ -8,49 +8,55 @@ import (
 	"net/http"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	zcwt "github.com/alexferl/zerohttp-contrib/extensions/webtransport"
-	"github.com/alexferl/zerohttp/httpx"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
+	zcwt "go.zerohttp.dev/contrib/extensions/webtransport/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
 )
 
 func main() {
 	certFile, keyFile := "localhost+2.pem", "localhost+2-key.pem"
 
-	app := zh.New(
-		zh.Config{
-			DisableDefaultMiddlewares: true,
-			TLS: zh.TLSConfig{
-				Addr:     ":8443",
-				CertFile: certFile,
-				KeyFile:  keyFile,
-			},
-		},
-	)
-
-	// Create HTTP/3 server for WebTransport
+	// Create HTTP/3 server for WebTransport. Its handler is set once the app
+	// exists.
 	h3 := &http3.Server{
 		Addr: ":8443",
 		TLSConfig: &tls.Config{
 			NextProtos: []string{"h3"},
 		},
-		Handler: app,
 	}
 
 	// Create WebTransport server. The same instance must be handed to zerohttp
 	// and used for Upgrade: webtransport-go keeps the QUIC connection to
 	// session-manager mapping per server instance.
+	// CheckOrigin is left unset, so webtransport-go accepts same-origin
+	// requests only. Do not allow every origin unless the CONNECT handler
+	// authenticates the request independently.
 	wtServer := zcwt.New(h3)
-	wtServer.CheckOrigin = func(r *http.Request) bool { return true }
 
 	// Configure HTTP/3 server for WebTransport
 	webtransport.ConfigureHTTP3Server(h3)
-	app.SetWebTransportServer(wtServer)
+
+	app := zh.New(
+		zh.Config{
+			HTTP:                      zh.HTTPConfig{Enabled: new(false)},
+			DisableBuiltinMiddlewares: true,
+			TLS: zh.TLSConfig{
+				Addr:     ":8443",
+				CertFile: certFile,
+				KeyFile:  keyFile,
+			},
+			Extensions: zh.ExtensionsConfig{
+				WebTransportServer: wtServer,
+			},
+		},
+	)
+	h3.Handler = app
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Add(httpx.HeaderAltSvc, `h3=":8443"; ma=86400`)
-		return zh.R.File(w, r, "static/index.html")
+		return zh.Render.File(w, r, "static/index.html")
 	}))
 
 	app.CONNECT("/wt", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
@@ -62,9 +68,7 @@ func main() {
 		return nil
 	}))
 
-	if err := app.ListenAndServeTLS(certFile, keyFile); err != nil {
-		log.Fatal(err)
-	}
+	log.Fatal(app.Start(context.Background()))
 }
 
 func handleSession(sess *webtransport.Session) {

@@ -7,6 +7,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   # Find all module directories to run tests in parallel
   find-modules:
@@ -21,8 +24,8 @@ jobs:
       - name: Find Go modules
         id: find
         run: |
-          # Find all directories containing go.mod, excluding root, docs, and examples
-          MODULES=$(find . -mindepth 2 -name "go.mod" -not -path "./docs/*" -not -path "./examples/*" -print0 | xargs -0 -n1 dirname | sed 's|^\./||' | jq -R -s -c 'split("\n")[:-1]')
+          # Find all directories containing go.mod, excluding the core checkout and examples
+          MODULES=$(find . -mindepth 2 -name "go.mod" -not -path "./.zerohttp/*" -not -path "./examples/*" -print0 | xargs -0 -n1 dirname | sed 's|^\./||' | sort | jq -R -s -c 'split("\n")[:-1]')
           echo "modules=$MODULES" >> $GITHUB_OUTPUT
           echo "Found modules: $MODULES"
 
@@ -44,29 +47,17 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
 
-      - name: Remove go.work to avoid replace conflicts
-        run: rm go.work go.work.sum 2>/dev/null || true
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Run Tests
         working-directory: ${{ matrix.module }}
-        run: go run gotest.tools/gotestsum@latest -f testname -- ./... -race -count=1 -coverprofile=coverage.txt -covermode=atomic -shuffle=on
-
-      - name: Sanitize module name for artifact
-        id: sanitize
-        run: |
-          MODULE_NAME="${{ matrix.module }}"
-          SANITIZED="${MODULE_NAME//\//-}"
-          echo "name=$SANITIZED" >> $GITHUB_OUTPUT
-
-      - name: Upload coverage artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-${{ matrix.os }}-${{ matrix.go-version }}-${{ steps.sanitize.outputs.name }}
-          path: ${{ matrix.module }}/coverage.txt
+        run: go run gotest.tools/gotestsum@v1.13.0 -f testname -- ./... -race -count=1 -shuffle=on
 
   # Real Redis integration tests for modules that need a live server.
-  # sse/redis runs against a standalone instance and a three-shard cluster
-  # with replicas, including a master-failover check.
+  # The cache, idempotency, ratelimit, and storage stores run against a
+  # standalone instance. sse/redis additionally exercises a three-shard
+  # cluster with replicas, including a master-failover check.
   integration:
     name: integration
     runs-on: ubuntu-latest
@@ -89,8 +80,8 @@ jobs:
         with:
           go-version: '1.27.x'
 
-      - name: Remove go.work to avoid replace conflicts
-        run: rm go.work go.work.sum 2>/dev/null || true
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Start Redis Cluster
         run: |
@@ -138,45 +129,40 @@ jobs:
           exit 1
 
       - name: Run Redis integration tests
-        working-directory: sse/redis
         env:
           REDIS_ADDR: 127.0.0.1:6379
           REDIS_CLUSTER_ADDR: 127.0.0.1:6380,127.0.0.1:6381,127.0.0.1:6382
           REDIS_CLUSTER_FAILOVER: 1
-        run: go run gotest.tools/gotestsum@latest -f testname -- ./... -tags=integration -race -count=1 -shuffle=on
+        run: |
+          for module in \
+            middleware/cache/redis \
+            middleware/idempotency/redis \
+            middleware/ratelimit/redis \
+            storage/redis \
+            sse/redis
+          do
+            echo "::group::$module"
+            (cd "$module" && go run gotest.tools/gotestsum@v1.13.0 -f testname -- ./... -tags=integration -race -count=1 -shuffle=on) || exit 1
+            echo "::endgroup::"
+          done
 
-  # Merge coverage and upload to Coveralls
-  coverage:
-    name: coverage
-    needs: unit
+  examples:
     runs-on: ubuntu-latest
-    if: ${{ success() }}
     steps:
       - name: Fetch Repository
         uses: actions/checkout@v7
 
-      - name: Download all coverage artifacts
-        uses: actions/download-artifact@v8
+      - name: Setup Go
+        uses: actions/setup-go@v7
         with:
-          pattern: coverage-ubuntu-latest-1.27.x-*
-          path: artifacts
+          go-version: '1.27.x'
+          cache-dependency-path: examples/go.sum
 
-      - name: List downloaded artifacts
-        run: find artifacts -type f | head -20
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
-      - name: Merge coverage files
+      - name: Build and test examples
+        working-directory: examples
         run: |
-          # Find and merge all coverage files from artifacts
-          echo "mode: atomic" > coverage.txt
-          find artifacts -name "coverage.txt" -type f | while read -r f; do
-            echo "Merging: $f"
-            tail -n +2 "$f" >> coverage.txt
-          done
-          wc -l coverage.txt
-
-      - name: Upload to Coveralls
-        uses: coverallsapp/github-action@v2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          file: coverage.txt
-          format: golang
+          go build ./...
+          go test ./...

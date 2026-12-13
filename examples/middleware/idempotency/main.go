@@ -1,13 +1,14 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
-	zh "github.com/alexferl/zerohttp"
-	redisidempotency "github.com/alexferl/zerohttp-contrib/middleware/idempotency/redis"
-	zidempotency "github.com/alexferl/zerohttp/middleware/idempotency"
 	"github.com/redis/go-redis/v9"
+	redisidempotency "go.zerohttp.dev/contrib/middleware/idempotency/redis/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	zidempotency "go.zerohttp.dev/zerohttp/v2/middleware/idempotency"
 )
 
 func main() {
@@ -31,11 +32,11 @@ func main() {
 	app.POST("/payments", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		// Process payment...
 		log.Println("Processing payment...")
-		return zh.R.JSON(w, http.StatusCreated, zh.M{
+		return zh.Render.JSON(w, http.StatusCreated, zh.M{
 			"status":  "success",
 			"message": "Payment processed",
 		})
 	}))
 
-	log.Fatal(app.Start())
+	log.Fatal(app.Start(context.Background()))
 }

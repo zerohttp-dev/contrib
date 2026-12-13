@@ -1,16 +1,21 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
-	zh "github.com/alexferl/zerohttp"
-	"github.com/alexferl/zerohttp-contrib/extensions/http3"
-	"github.com/alexferl/zerohttp/httpx"
+	"go.zerohttp.dev/contrib/extensions/http3/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
 )
 
 func main() {
 	certFile, keyFile := "localhost+2.pem", "localhost+2-key.pem"
+
+	// Create the HTTP/3 server before the app so it can be injected through
+	// Config. Its handler is set once the app exists.
+	h3Server := http3.New(":8443", nil)
 
 	app := zh.New(
 		zh.Config{
@@ -19,8 +24,10 @@ func main() {
 				CertFile: certFile,
 				KeyFile:  keyFile,
 			},
+			Extensions: zh.ExtensionsConfig{HTTP3Server: h3Server},
 		},
 	)
+	h3Server.Handler = app
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set(httpx.HeaderContentType, httpx.MIMETextPlain)
@@ -28,10 +35,6 @@ func main() {
 		return err
 	}))
 
-	// Create HTTP/3 server using the contrib adapter
-	h3Server := http3.New(":8443", app)
-	app.SetHTTP3Server(h3Server)
-
-	// Start HTTPS server - HTTP/3 starts automatically!
-	log.Fatal(app.StartTLS(certFile, keyFile))
+	// Start serves HTTPS and HTTP/3 together.
+	log.Fatal(app.Start(context.Background()))
 }

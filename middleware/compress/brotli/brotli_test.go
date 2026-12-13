@@ -1,114 +1,96 @@
-package compress
+package brotli
 
 import (
 	"bytes"
 	"io"
 	"testing"
 
-	"github.com/alexferl/zerohttp/zhtest"
+	"github.com/andybalholm/brotli"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
+	zcompress "go.zerohttp.dev/zerohttp/v2/middleware/compress"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
 
+var testPayload = bytes.Repeat([]byte("zerohttp brotli compression level test; "), 4096)
+
+func encode(t *testing.T, level int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := Encoder{}.Encode(&buf, level)
+	zhtest.AssertNotNil(t, w)
+	_, err := w.Write(testPayload)
+	zhtest.AssertNoError(t, err)
+	closer, ok := w.(io.Closer)
+	zhtest.AssertTrue(t, ok)
+	zhtest.AssertNoError(t, closer.Close())
+	return buf.Bytes()
+}
+
 func TestEncoder_Encode(t *testing.T) {
-	t.Run("encode with default level", func(t *testing.T) {
-		encoder := Encoder{}
-		var buf bytes.Buffer
-		w := encoder.Encode(&buf, 0)
-		zhtest.AssertNotNil(t, w)
-
-		data := []byte("Hello, Brotli!")
-		_, err := w.Write(data)
-		zhtest.AssertNoError(t, err)
-
-		// Brotli writer needs to be closed to flush
-		if closer, ok := w.(io.Closer); ok {
-			err := closer.Close()
-			zhtest.AssertNoError(t, err)
+	t.Run("valid levels", func(t *testing.T) {
+		for _, level := range []int{brotli.BestSpeed, brotli.DefaultCompression, brotli.BestCompression} {
+			out := encode(t, level)
+			zhtest.AssertGreater(t, len(out), 0)
+			zhtest.AssertLess(t, len(out), len(testPayload))
 		}
-
-		// Verify compression happened (output should be smaller or similar)
-		// Use AssertTrue with comparison since AssertLessOrEqual doesn't exist
-		zhtest.AssertTrue(t, buf.Len() <= len(data)+20) // header overhead
 	})
 
-	t.Run("encode with custom level", func(t *testing.T) {
-		encoder := Encoder{level: 6}
-		var buf bytes.Buffer
-		// Second parameter is ignored, encoder uses its own level
-		w := encoder.Encode(&buf, 99)
-		zhtest.AssertNotNil(t, w)
-
-		data := []byte("Hello, Brotli compression!")
-		_, err := w.Write(data)
-		zhtest.AssertNoError(t, err)
-
-		if closer, ok := w.(io.Closer); ok {
-			err := closer.Close()
-			zhtest.AssertNoError(t, err)
-		}
-
-		zhtest.AssertGreater(t, buf.Len(), 0)
+	t.Run("honors level", func(t *testing.T) {
+		fast := encode(t, brotli.BestSpeed)
+		best := encode(t, brotli.BestCompression)
+		zhtest.AssertLess(t, len(best), len(fast))
 	})
+
+	t.Run("rejects invalid levels", func(t *testing.T) {
+		for _, level := range []int{-1, brotli.BestCompression + 1} {
+			zhtest.AssertNil(t, Encoder{}.Encode(io.Discard, level))
+		}
+	})
+}
+
+func TestEncoder_RoundTrip(t *testing.T) {
+	out := encode(t, brotli.DefaultCompression)
+	got, err := io.ReadAll(brotli.NewReader(bytes.NewReader(out)))
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertEqual(t, testPayload, got)
+}
+
+func TestEncoder_Resettable(t *testing.T) {
+	w := Encoder{}.Encode(io.Discard, brotli.DefaultCompression)
+	_, ok := w.(interface{ Reset(io.Writer) })
+	zhtest.AssertTrue(t, ok)
 }
 
 func TestEncoder_Encoding(t *testing.T) {
-	encoder := Encoder{}
-	zhtest.AssertEqual(t, "br", encoder.Encoding())
+	zhtest.AssertEqual(t, "br", Encoder{}.Encoding())
 }
 
 func TestProvider_GetEncoder(t *testing.T) {
-	t.Run("returns encoder with default level", func(t *testing.T) {
-		provider := Provider{}
-		encoder := provider.GetEncoder("br")
-		zhtest.AssertNotNil(t, encoder)
-		zhtest.AssertEqual(t, "br", encoder.Encoding())
+	provider := Provider{}
+	encoder := provider.GetEncoder("br")
+	zhtest.AssertNotNil(t, encoder)
+	zhtest.AssertEqual(t, "br", encoder.Encoding())
 
-		// Test encoding works with default level
-		var buf bytes.Buffer
-		w := encoder.Encode(&buf, 0)
-		zhtest.AssertNotNil(t, w)
+	zhtest.AssertNil(t, provider.GetEncoder("gzip"))
+	zhtest.AssertNil(t, provider.GetEncoder("zstd"))
+	zhtest.AssertNil(t, provider.GetEncoder("deflate"))
+}
 
-		data := []byte("Test data")
-		_, err := w.Write(data)
-		zhtest.AssertNoError(t, err)
-
-		if closer, ok := w.(io.Closer); ok {
-			err := closer.Close()
-			zhtest.AssertNoError(t, err)
-		}
-
-		zhtest.AssertGreater(t, buf.Len(), 0)
+func TestProvider_UsesConfigLevel(t *testing.T) {
+	middleware := zcompress.New(zcompress.Config{
+		Level:      brotli.BestCompression,
+		Algorithms: []zcompress.Algorithm{httpx.ContentEncodingBrotli},
+		Providers:  []zcompress.Provider{Provider{}},
 	})
+	zhtest.AssertNotNil(t, middleware)
+}
 
-	t.Run("returns encoder with custom level", func(t *testing.T) {
-		provider := Provider{Level: 6}
-		encoder := provider.GetEncoder("br")
-		zhtest.AssertNotNil(t, encoder)
-
-		var buf bytes.Buffer
-		w := encoder.Encode(&buf, 0)
-		zhtest.AssertNotNil(t, w)
-
-		data := []byte("Test data with custom level")
-		_, err := w.Write(data)
-		zhtest.AssertNoError(t, err)
-
-		if closer, ok := w.(io.Closer); ok {
-			err := closer.Close()
-			zhtest.AssertNoError(t, err)
-		}
-
-		zhtest.AssertGreater(t, buf.Len(), 0)
-	})
-
-	t.Run("returns nil for other encodings", func(t *testing.T) {
-		provider := Provider{}
-		encoder := provider.GetEncoder("gzip")
-		zhtest.AssertNil(t, encoder)
-
-		encoder = provider.GetEncoder("zstd")
-		zhtest.AssertNil(t, encoder)
-
-		encoder = provider.GetEncoder("deflate")
-		zhtest.AssertNil(t, encoder)
-	})
+func TestProvider_InvalidLevelPanics(t *testing.T) {
+	zhtest.AssertPanicContains(t, func() {
+		zcompress.New(zcompress.Config{
+			Level:      brotli.BestCompression + 1,
+			Algorithms: []zcompress.Algorithm{httpx.ContentEncodingBrotli},
+			Providers:  []zcompress.Provider{Provider{}},
+		})
+	}, "rejected compression level")
 }

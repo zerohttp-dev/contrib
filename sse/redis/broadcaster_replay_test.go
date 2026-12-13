@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/httpx"
-	zsse "github.com/alexferl/zerohttp/sse"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
+	zsse "go.zerohttp.dev/zerohttp/v2/sse"
 
 	"github.com/alicebob/miniredis/v2"
 )
@@ -448,4 +448,125 @@ func TestWithReplay_ErrorCleansUp(t *testing.T) {
 		t.Fatalf("replay buffer accounting = %d, want 0", got)
 	}
 	waitForSubscribers(t, mr, b.channel("news"), 0)
+}
+
+func TestWithReplay_RejectsTopicScopedReplayerMismatch(t *testing.T) {
+	mr := miniredis.RunT(t)
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	replayer := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{
+		StreamKey: "scoped",
+		Topic:     "news",
+	})
+
+	cases := map[string][]string{
+		"different live topic": {"sports"},
+		"no live topics":       nil,
+		"global live topic":    {""},
+	}
+	for name, topics := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/events", nil)
+			req.Header.Set(httpx.HeaderLastEventId, "1-0")
+			rec := httptest.NewRecorder()
+
+			_, err := sub.WithReplay(rec, req, replayer, topics...)
+			if err == nil || !strings.Contains(err.Error(), `scoped to topic "news"`) {
+				t.Fatalf("WithReplay error = %v, want topic mismatch", err)
+			}
+			if rec.Body.Len() != 0 || rec.Header().Get(httpx.HeaderContentType) != "" {
+				t.Fatalf("mismatch wrote a response: body %q, Content-Type %q",
+					rec.Body.String(), rec.Header().Get(httpx.HeaderContentType))
+			}
+		})
+	}
+
+	if got := len(sub.conns); got != 0 {
+		t.Fatalf("connections = %d, want 0 after rejected replays", got)
+	}
+}
+
+func TestWithReplay_AcceptsMatchingTopicScopedReplayer(t *testing.T) {
+	mr := miniredis.RunT(t)
+	replayer := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{
+		StreamKey: "scoped-match",
+		Topic:     "news",
+	})
+	alreadySeen := replayer.Store(zsse.Event{Data: []byte("seen")})
+	replayer.Store(zsse.Event{Data: []byte("history")})
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, alreadySeen.ID)
+	rec := newSyncRecorder()
+
+	stream, err := sub.WithReplay(rec, req, replayer, "news")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+	defer func() {
+		sub.Unregister(context.Background(), stream)
+		_ = stream.Close()
+	}()
+
+	if got := strings.Count(rec.BodyString(), "data: history"); got != 1 {
+		t.Fatalf("history delivered %d times, want 1\n%s", got, rec.BodyString())
+	}
+	if got := sub.TopicCount("news"); got != 1 {
+		t.Fatalf("topic count = %d, want 1", got)
+	}
+}
+
+func TestWithReplay_DeduplicatesRebroadcastAfterResume(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := newTestRedisClient(t, mr.Addr())
+	replayer := NewReplayer(client, ReplayerConfig{
+		StreamKey: "after-resume",
+		Topic:     "news",
+	})
+	alreadySeen := replayer.Store(zsse.Event{Data: []byte("seen")})
+	history := replayer.Store(zsse.Event{Data: []byte("history")})
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	pub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "pub"})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, alreadySeen.ID)
+	rec := newSyncRecorder()
+
+	stream, err := sub.WithReplay(rec, req, replayer, "news")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+
+	// Replay finished, so a rebroadcast of an already-replayed event would be
+	// a duplicate if it arrived through Pub/Sub now. A fresh event published
+	// afterwards is the ordering fence that proves the duplicate was handled.
+	pub.BroadcastTo(context.Background(), "news", history)
+	fresh := replayer.Store(zsse.Event{Data: []byte("after")})
+	pub.BroadcastTo(context.Background(), "news", fresh)
+
+	waitFor(t, 2*time.Second, func() bool {
+		return strings.Contains(rec.BodyString(), "data: after")
+	}, "fresh event after the duplicate")
+
+	body := rec.BodyString()
+	if got := strings.Count(body, "data: history"); got != 1 {
+		t.Fatalf("history delivered %d times, want 1 after resumed rebroadcast\n%s", got, body)
+	}
+	if got := strings.Count(body, "data: after"); got != 1 {
+		t.Fatalf("fresh event delivered %d times, want 1\n%s", got, body)
+	}
+
+	sub.Unregister(context.Background(), stream)
+	_ = stream.Close()
+	if got := sub.ConnectionCount(); got != 0 {
+		t.Fatalf("ConnectionCount = %d, want 0 after unregister", got)
+	}
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	if len(sub.regWrappers) != 0 || len(sub.wrapperOrigins) != 0 {
+		t.Fatalf("wrapper mappings = %d/%d, want empty",
+			len(sub.regWrappers), len(sub.wrapperOrigins))
+	}
 }

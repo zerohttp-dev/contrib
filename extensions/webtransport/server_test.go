@@ -2,15 +2,26 @@ package webtransport
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/extensions/webtransport"
-	"github.com/alexferl/zerohttp/zhtest"
 	"github.com/quic-go/quic-go/http3"
+	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
+	"go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
 
 // mockAutocertManager implements config.AutocertManager for testing
@@ -34,11 +45,17 @@ func (m *mockAutocertManager) Hostnames() []string {
 	return m.hostnames
 }
 
-func TestNew(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":8443",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+func newH3Server(addr string) *http3.Server {
+	return &http3.Server{
+		Addr: addr,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
 	}
+}
+
+func TestNew(t *testing.T) {
+	h3Server := newH3Server(":8443")
 
 	s := New(h3Server)
 
@@ -54,123 +71,86 @@ func TestNew_NilH3Server(t *testing.T) {
 }
 
 func TestListenAndServeTLS_EmptyPathsUsesTLSConfig(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:      ":0",
-		Handler:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+	cert := newTestCertificate(t)
+	addr := freeUDPAddr(t)
+	h3Server := newH3Server(addr)
+	h3Server.TLSConfig = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"h3"},
+		Certificates: []tls.Certificate{cert},
 	}
 	s := New(h3Server)
 
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = s.Close()
-	}()
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServeTLS("", "") }()
 
-	// With no certificate files the server must serve with its TLSConfig
-	// instead of trying to load empty paths.
-	err := s.ListenAndServeTLS("", "")
-	zhtest.AssertTrue(t, err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled))
+	client := newHTTP3Client(t)
+	getUntilOK(t, client, "https://"+addr+"/")
+
+	closeAndWait(t, s, done)
+}
+
+func TestListenAndServeTLS_MissingCertificateFiles(t *testing.T) {
+	s := New(newH3Server(":0"))
+
+	err := s.ListenAndServeTLS("does-not-exist.pem", "does-not-exist-key.pem")
+	zhtest.AssertError(t, err)
+	zhtest.AssertErrorContains(t, err, "no such file")
 }
 
 func TestServer_ImplementsInterfaces(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":8443",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
+	h3Server := newH3Server(":8443")
 	s := New(h3Server)
 
-	// Verify Server implements webtransport.Server
+	// Verify Server implements the core webtransport.Server interface
 	var _ webtransport.Server = s
 
-	// Verify Server implements webtransport.ServerWithAutocert
+	// Verify Server implements the core webtransport.ServerWithAutocert interface
 	var _ webtransport.ServerWithAutocert = s
 }
 
-func TestListenAndServeTLS(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-	s := New(h3Server)
+func TestClose_NotStarted(t *testing.T) {
+	s := New(newH3Server(":0"))
 
-	// This will fail since we don't have valid certs, but it tests the code path
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = s.Close()
-	}()
-
-	err := s.ListenAndServeTLS("cert.pem", "key.pem")
-	// Expected to error since certs don't exist
-	_ = err
-}
-
-func TestShutdown(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-	s := New(h3Server)
-
-	// Shutdown on non-started server should not panic
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	err := s.Shutdown(ctx)
-	// Expected to error for non-started server
-	_ = err
-}
-
-func TestClose(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-	s := New(h3Server)
-
-	// Close should not panic even on non-started server
-	err := s.Close()
-	_ = err
+	// Close before start is a no-op.
+	zhtest.AssertNoError(t, s.Close())
 }
 
 func TestListenAndServeTLSWithAutocert_NoExistingTLSConfig(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
-	s := New(h3Server)
+	cert := newTestCertificate(t)
+	addr := freeUDPAddr(t)
+	s := New(newH3Server(addr))
 
 	manager := &mockAutocertManager{
-		hostnames: []string{"example.com"},
+		getCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil },
+		hostnames:      []string{"example.com"},
 	}
 
-	// This will fail since we're not actually running a server,
-	// but we can verify TLSConfig is set correctly
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = s.Close()
-	}()
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServeTLSWithAutocert(manager) }()
 
-	err := s.ListenAndServeTLSWithAutocert(manager)
+	client := newHTTP3Client(t)
+	getUntilOK(t, client, "https://"+addr+"/")
 
-	// Check that TLSConfig was set
+	closeAndWait(t, s, done)
+
+	// The goroutine has returned, so reading the config is safe.
 	zhtest.AssertNotNil(t, s.H3.TLSConfig)
 	zhtest.AssertNotNil(t, s.H3.TLSConfig.GetCertificate)
 	zhtest.AssertEqual(t, 1, len(s.H3.TLSConfig.NextProtos))
 	zhtest.AssertEqual(t, "h3", s.H3.TLSConfig.NextProtos[0])
-
-	_ = err
 }
 
 func TestListenAndServeTLSWithAutocert_WithExistingTLSConfig(t *testing.T) {
-	// Pre-set a custom TLSConfig
+	cert := newTestCertificate(t)
+	addr := freeUDPAddr(t)
+	h3Server := newH3Server(addr)
 	customCiphers := []uint16{tls.TLS_AES_256_GCM_SHA384}
-	h3Server := &http3.Server{
-		Addr:    ":0",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			CipherSuites: customCiphers,
-		},
+	h3Server.TLSConfig = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"h3"},
+		CipherSuites: customCiphers,
+		Certificates: []tls.Certificate{cert},
 	}
 	s := New(h3Server)
 
@@ -178,29 +158,39 @@ func TestListenAndServeTLSWithAutocert_WithExistingTLSConfig(t *testing.T) {
 		hostnames: []string{"example.com"},
 	}
 
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = s.Close()
-	}()
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServeTLSWithAutocert(manager) }()
 
-	err := s.ListenAndServeTLSWithAutocert(manager)
+	client := newHTTP3Client(t)
+	getUntilOK(t, client, "https://"+addr+"/")
 
-	// Verify existing config is preserved
+	closeAndWait(t, s, done)
+
+	// Verify the existing config is preserved and autocert settings were NOT
+	// applied (the user's config takes precedence).
 	zhtest.AssertEqual(t, tls.VersionTLS13, s.H3.TLSConfig.MinVersion)
 	zhtest.AssertEqual(t, 1, len(s.H3.TLSConfig.CipherSuites))
 	zhtest.AssertEqual(t, tls.TLS_AES_256_GCM_SHA384, s.H3.TLSConfig.CipherSuites[0])
-
-	// Verify autocert settings were NOT applied (user's config takes precedence)
 	zhtest.AssertNil(t, s.H3.TLSConfig.GetCertificate)
+}
 
-	_ = err
+func TestListenAndServeTLSWithAutocert_NilManager(t *testing.T) {
+	s := New(newH3Server(":0"))
+
+	zhtest.AssertPanicContains(t, func() {
+		_ = s.ListenAndServeTLSWithAutocert(nil)
+	}, "manager cannot be nil")
+}
+
+func TestServer_HTTP3Server(t *testing.T) {
+	h3Server := newH3Server(":8443")
+	s := New(h3Server)
+
+	zhtest.AssertEqual(t, zhttp3.Server(h3Server), s.HTTP3Server())
 }
 
 func TestServer_EmbeddedServerAccess(t *testing.T) {
-	h3Server := &http3.Server{
-		Addr:    ":8443",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-	}
+	h3Server := newH3Server(":8443")
 	s := New(h3Server)
 
 	// Test that we can access the H3 server
@@ -209,17 +199,109 @@ func TestServer_EmbeddedServerAccess(t *testing.T) {
 
 func TestServer_H3ServerReuse(t *testing.T) {
 	// Verify that the same h3Server instance is used
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	h3Server := &http3.Server{
-		Addr:    ":8443",
-		Handler: handler,
-	}
+	h3Server := newH3Server(":8443")
 
 	s := New(h3Server)
 
 	// Modify the original h3Server, changes should be visible
 	h3Server.Addr = ":443"
 	zhtest.AssertEqual(t, ":443", s.H3.Addr)
+}
+
+// writeTestCertFiles generates a self-signed certificate for 127.0.0.1 and
+// writes it to temporary files. It returns the file paths.
+func writeTestCertFiles(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	zhtest.AssertNoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	zhtest.AssertNoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	zhtest.AssertNoError(t, err)
+
+	dir := t.TempDir()
+	certFile = filepath.Join(dir, "test.crt")
+	keyFile = filepath.Join(dir, "test.key")
+	zhtest.AssertNoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: der,
+	}), 0o600))
+	zhtest.AssertNoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{
+		Type:  "PRIVATE KEY",
+		Bytes: keyDER,
+	}), 0o600))
+
+	return certFile, keyFile
+}
+
+// newTestCertificate returns a certificate generated by writeTestCertFiles.
+func newTestCertificate(t *testing.T) tls.Certificate {
+	certFile, keyFile := writeTestCertFiles(t)
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	zhtest.AssertNoError(t, err)
+	return cert
+}
+
+// freeUDPAddr returns an available loopback UDP address.
+func freeUDPAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.ListenPacket("udp", "127.0.0.1:0")
+	zhtest.AssertNoError(t, err)
+	addr := ln.LocalAddr().String()
+	zhtest.AssertNoError(t, ln.Close())
+	return addr
+}
+
+// newHTTP3Client returns a client that talks HTTP/3 over QUIC.
+func newHTTP3Client(t *testing.T) *http.Client {
+	t.Helper()
+	tr := &http3.Transport{
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // test client
+		},
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return &http.Client{Transport: tr}
+}
+
+// getUntilOK retries url until it responds 200, covering server startup.
+func getUntilOK(t *testing.T, client *http.Client, url string) {
+	t.Helper()
+	var lastErr error
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(url)
+		if err == nil {
+			zhtest.AssertEqual(t, http.StatusOK, resp.StatusCode)
+			_ = resp.Body.Close()
+			return
+		}
+		lastErr = err
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("HTTP/3 request to %s failed: %v", url, lastErr)
+}
+
+// closeAndWait closes the server and waits for ListenAndServeTLS to return.
+func closeAndWait(t *testing.T, s *Server, done <-chan error) {
+	t.Helper()
+	zhtest.AssertNoError(t, s.Close())
+
+	select {
+	case err := <-done:
+		zhtest.AssertTrue(t, err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, context.Canceled))
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for ListenAndServeTLS to return")
+	}
 }

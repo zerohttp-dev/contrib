@@ -8,10 +8,11 @@
 //   - HTTP-01 challenge support
 //   - Certificate caching for persistence
 //   - Automatic renewal before expiration
+//   - Construction rejects a nil cache and an empty host whitelist
 //
 // Installation:
 //
-//	go get github.com/alexferl/zerohttp-contrib/extensions/autocert
+//	go get go.zerohttp.dev/contrib/extensions/autocert/v2
 //
 // See https://pkg.go.dev/golang.org/x/crypto/acme/autocert for more information.
 package autocert

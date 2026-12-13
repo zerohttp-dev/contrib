@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	zsse "github.com/alexferl/zerohttp/sse"
+	zsse "go.zerohttp.dev/zerohttp/v2/sse"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"

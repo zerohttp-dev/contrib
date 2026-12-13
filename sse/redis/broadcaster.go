@@ -8,15 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/alexferl/zerohttp/httpx"
-	"github.com/alexferl/zerohttp/metrics"
-	zsse "github.com/alexferl/zerohttp/sse"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
+	"go.zerohttp.dev/zerohttp/v2/metrics"
+	zsse "go.zerohttp.dev/zerohttp/v2/sse"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -49,9 +51,14 @@ type pubSubCommands interface {
 
 // Config configures a Broadcaster.
 type Config struct {
-	// ChannelPrefix is prepended to Redis Pub/Sub channel names.
-	// Default: "sse:".
+	// ChannelPrefix is prepended to Redis Pub/Sub channel names. It namespaces
+	// the application on a shared Redis instance. Default: "zerohttp:sse:".
 	ChannelPrefix string
+
+	// NoPrefix disables the default channel namespace. Use it when channels
+	// must not be prefixed, for example when the Redis client already selects a
+	// dedicated database. When set, ChannelPrefix is ignored.
+	NoPrefix bool
 
 	// InstanceID identifies this process in published messages. Broadcasters
 	// skip messages carrying their own ID to avoid delivering an event twice.
@@ -73,6 +80,29 @@ type Config struct {
 	// to accept a published event. Zero uses the default; a negative value
 	// disables the bound. Default: 5s.
 	PublishTimeout time.Duration
+
+	// SubscribeTimeout bounds how long WithReplay waits for Redis to confirm a
+	// topic subscription before replaying, so events published during the
+	// subscription round trip are not lost. Zero uses the default; a negative
+	// value disables waiting and accepts the subscription race.
+	// Default: 5s.
+	SubscribeTimeout time.Duration
+
+	// MessageQueueSize bounds the queue between the Pub/Sub reader and local
+	// delivery. A separate dispatcher keeps subscription confirmations and
+	// health checks responsive while a slow local client is written to. When
+	// the queue is full, the message is dropped and reported through OnError
+	// and Dropped. Zero uses the default; a negative value delivers
+	// synchronously on the Pub/Sub reader goroutine. Default: 256.
+	MessageQueueSize int
+
+	// MaxConcurrentReplays bounds the number of connections replaying history
+	// at the same time. A client that reconnects with Last-Event-ID can force a
+	// full stream scan, so this bounds the work a burst of reconnects can
+	// create. Requests above the limit fail before the SSE response is
+	// committed. Zero uses the default; a negative value disables the limit.
+	// Default: 64.
+	MaxConcurrentReplays int
 
 	// MaxEventBytes is the maximum encoded size of a wire message accepted for
 	// delivery. It includes the instance ID, topic, and event fields. Events
@@ -122,8 +152,11 @@ type Config struct {
 
 // DefaultConfig is the default configuration for Broadcaster.
 var DefaultConfig = Config{
-	ChannelPrefix:                     "sse:",
+	ChannelPrefix:                     "zerohttp:sse:",
 	PublishTimeout:                    5 * time.Second,
+	SubscribeTimeout:                  5 * time.Second,
+	MessageQueueSize:                  256,
+	MaxConcurrentReplays:              64,
 	MaxEventBytes:                     1 << 20,
 	MaxReplayBufferBytes:              8 << 20,
 	MaxReplayBufferBytesPerConnection: 2 << 20,
@@ -144,8 +177,9 @@ type Stats struct {
 	PublishErrors uint64
 	// DecodeErrors is the number of Redis messages that could not be decoded.
 	DecodeErrors uint64
-	// Dropped is the number of events dropped by the size policy or rejected
-	// because their channel and topic fields did not match.
+	// Dropped is the number of events dropped by the size policy, rejected
+	// because their channel and topic fields did not match, or dropped because
+	// the local dispatch queue was full.
 	Dropped uint64
 	// ChannelCloses is the number of unexpected Pub/Sub channel closures.
 	ChannelCloses uint64
@@ -254,12 +288,29 @@ type Broadcaster struct {
 	instanceID                        string
 	onError                           func(error)
 	publishTimeout                    time.Duration
+	subscribeTimeout                  time.Duration
 	maxEventBytes                     int
 	maxReplayBufferBytes              int
 	maxReplayBufferBytesPerConnection int
 	maxReplayDedupIDs                 int
 	stats                             broadcasterStats
 	metrics                           *broadcasterMetrics
+
+	// ready is closed once Redis confirms the global channel subscription.
+	ready     chan struct{}
+	readyOnce sync.Once
+
+	// dispatch decouples local delivery from the Pub/Sub reader. Nil means
+	// synchronous delivery on the reader goroutine.
+	dispatch chan *redis.Message
+
+	// replaySlots bounds concurrent replays. Nil means no limit.
+	replaySlots chan struct{}
+
+	// confirmMu guards subscription confirmation waiters. The run goroutine
+	// closes a waiter when Redis confirms the matching channel command.
+	confirmMu      sync.Mutex
+	confirmWaiters map[subConfirmKey][]chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -269,9 +320,16 @@ type Broadcaster struct {
 	// network I/O.
 	mu         sync.Mutex
 	closed     bool
-	conns      map[*zsse.SSE]struct{}
+	conns      map[zsse.Connection]struct{}
 	topicSubs  map[string]int
-	connTopics map[*zsse.SSE]map[string]struct{}
+	connTopics map[zsse.Connection]map[string]struct{}
+
+	// regWrappers maps a caller-owned connection to the value registered in
+	// the hub. Connections that finished a replay are registered through a
+	// dedup wrapper, while all broadcaster bookkeeping stays keyed by the
+	// caller-owned value. wrapperOrigins maps the wrapper back.
+	regWrappers    map[zsse.Connection]zsse.Connection
+	wrapperOrigins map[zsse.Connection]zsse.Connection
 
 	// redisMu serializes subscription reconciliation. reconcile reads the
 	// desired state under mu and applies it under redisMu, so commands cannot
@@ -285,7 +343,8 @@ type Broadcaster struct {
 	// write lock. held contains connections catching up: their events are
 	// buffered in connTopics' order instead of written to the hub.
 	replayMu          sync.RWMutex
-	held              map[*zsse.SSE]*heldBuffer
+	held              map[zsse.Connection]*heldBuffer
+	heldCount         atomic.Int64
 	replayBufferBytes int
 
 	closeOnce sync.Once
@@ -295,6 +354,47 @@ type heldBuffer struct {
 	events   []zsse.Event
 	bytes    int
 	overflow bool
+}
+
+// subConfirmKey identifies a pending subscription confirmation.
+type subConfirmKey struct {
+	channel string
+	kind    string
+}
+
+// replayFilterConn suppresses events whose IDs were already replayed. It is
+// registered in the hub in place of the caller-owned connection once replay
+// finishes, so Pub/Sub messages published during replay and still queued when
+// it ends are not delivered a second time. The tracker retains ordered IDs as
+// a high-water mark and non-ordered IDs in a bounded set.
+//
+// Send also bounds writes with the broadcaster's WriteTimeout. The hub cannot
+// apply its usual bounded write here because the wrapper, being outside the
+// core sse package, cannot implement the hub's unexported write-timeout
+// method.
+type replayFilterConn struct {
+	zsse.Connection
+
+	mu           sync.Mutex
+	tracker      *replayTracker
+	w            http.ResponseWriter
+	writeTimeout time.Duration
+}
+
+func (c *replayFilterConn) Send(event zsse.Event) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.tracker.duplicate(event.ID) {
+		return nil
+	}
+	if c.writeTimeout > 0 && c.w != nil {
+		rc := http.NewResponseController(c.w)
+		if err := rc.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err == nil {
+			defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+		}
+	}
+	return c.Connection.Send(event)
 }
 
 // subRetryState tracks a failed topic subscription command that is retried
@@ -376,6 +476,10 @@ func (s streamID) after(other streamID) bool {
 	return s.ms > other.ms || (s.ms == other.ms && s.seq > other.seq)
 }
 
+func (s streamID) before(other streamID) bool {
+	return other.after(s)
+}
+
 func (t *replayTracker) duplicate(id string) bool {
 	if id == "" {
 		return false
@@ -385,6 +489,14 @@ func (t *replayTracker) duplicate(id string) bool {
 	}
 	_, ok := t.exact[id]
 	return ok
+}
+
+// sameStreamID reports whether a and b name the same stream entry, including
+// when one omits the sequence part ("42" and "42-0").
+func sameStreamID(a, b string) bool {
+	sa, oka := parseStreamID(a)
+	sb, okb := parseStreamID(b)
+	return oka && okb && sa == sb
 }
 
 func parseStreamID(id string) (streamID, bool) {
@@ -406,12 +518,23 @@ func parseStreamID(id string) (streamID, bool) {
 var _ zsse.Broadcaster = (*Broadcaster)(nil)
 
 // New creates a Redis-backed broadcaster and starts its subscriber goroutine.
-// The caller owns client and must close it separately.
+// The caller owns client and must close it separately. New panics when client
+// is nil, when more than one config is passed, or when a config value is
+// invalid. Redis confirms the initial subscription asynchronously; use
+// WaitReady to wait for it before relying on cross-instance delivery.
 func New(client Client, cfg ...Config) *Broadcaster {
+	if isNilClient(client) {
+		panic("sse/redis: nil client")
+	}
+	if len(cfg) > 1 {
+		panic("sse/redis: at most one config is accepted")
+	}
 	c := DefaultConfig
-	if len(cfg) > 0 {
+	if len(cfg) == 1 {
 		user := cfg[0]
-		if user.ChannelPrefix != "" {
+		if user.NoPrefix {
+			c.ChannelPrefix = ""
+		} else if user.ChannelPrefix != "" {
 			c.ChannelPrefix = user.ChannelPrefix
 		}
 		if user.InstanceID != "" {
@@ -422,6 +545,15 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		}
 		if user.PublishTimeout != 0 {
 			c.PublishTimeout = user.PublishTimeout
+		}
+		if user.SubscribeTimeout != 0 {
+			c.SubscribeTimeout = user.SubscribeTimeout
+		}
+		if user.MessageQueueSize != 0 {
+			c.MessageQueueSize = user.MessageQueueSize
+		}
+		if user.MaxConcurrentReplays != 0 {
+			c.MaxConcurrentReplays = user.MaxConcurrentReplays
 		}
 		if user.MaxEventBytes != 0 {
 			c.MaxEventBytes = user.MaxEventBytes
@@ -465,20 +597,31 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		instanceID:                        c.InstanceID,
 		onError:                           c.OnError,
 		publishTimeout:                    c.PublishTimeout,
+		subscribeTimeout:                  c.SubscribeTimeout,
 		maxEventBytes:                     c.MaxEventBytes,
 		maxReplayBufferBytes:              c.MaxReplayBufferBytes,
 		maxReplayBufferBytesPerConnection: c.MaxReplayBufferBytesPerConnection,
 		maxReplayDedupIDs:                 c.MaxReplayDedupIDs,
 		metrics:                           newBroadcasterMetrics(c.Metrics, c.InstanceID),
+		ready:                             make(chan struct{}),
+		confirmWaiters:                    make(map[subConfirmKey][]chan struct{}),
 		ctx:                               ctx,
 		cancel:                            cancel,
 		done:                              make(chan struct{}),
-		conns:                             make(map[*zsse.SSE]struct{}),
+		conns:                             make(map[zsse.Connection]struct{}),
 		topicSubs:                         make(map[string]int),
-		connTopics:                        make(map[*zsse.SSE]map[string]struct{}),
+		connTopics:                        make(map[zsse.Connection]map[string]struct{}),
+		regWrappers:                       make(map[zsse.Connection]zsse.Connection),
+		wrapperOrigins:                    make(map[zsse.Connection]zsse.Connection),
 		appliedSubs:                       make(map[string]bool),
 		subRetries:                        make(map[string]*subRetryState),
-		held:                              make(map[*zsse.SSE]*heldBuffer),
+		held:                              make(map[zsse.Connection]*heldBuffer),
+	}
+	if c.MessageQueueSize > 0 {
+		b.dispatch = make(chan *redis.Message, c.MessageQueueSize)
+	}
+	if c.MaxConcurrentReplays > 0 {
+		b.replaySlots = make(chan struct{}, c.MaxConcurrentReplays)
 	}
 	// The hub can unregister a connection on its own when a broadcast to it
 	// fails. The hook releases that connection's Redis subscriptions too.
@@ -487,26 +630,57 @@ func New(client Client, cfg ...Config) *Broadcaster {
 	b.pubsub = pubsub
 	b.subOps = pubsub
 	go b.run(pubsub)
+	if b.dispatch != nil {
+		go b.dispatchMessages()
+	}
 	go b.retrySubscriptions()
 	return b
+}
+
+// isNilClient reports whether client is nil or a typed nil pointer.
+func isNilClient(client any) bool {
+	if client == nil {
+		return true
+	}
+	v := reflect.ValueOf(client)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// WaitReady waits until Redis confirms the broadcaster's global channel
+// subscription, or until ctx is done. A broadcaster whose Pub/Sub connection
+// closed before confirmation returns an error.
+func (b *Broadcaster) WaitReady(ctx context.Context) error {
+	select {
+	case <-b.ready:
+		return nil
+	default:
+	}
+	select {
+	case <-b.ready:
+		return nil
+	case <-b.done:
+		return errors.New("sse/redis: broadcaster closed before its subscription was confirmed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Register adds a connection to the local hub. Register must be called before
 // Subscribe for the connection; a Subscribe on an unregistered connection is
 // ignored. Register is ignored after the Broadcaster is closed and for a
 // connection that is already registered or catching up.
-func (b *Broadcaster) Register(ctx context.Context, s *zsse.SSE) {
+func (b *Broadcaster) Register(ctx context.Context, conn zsse.Connection) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		return
 	}
-	if _, exists := b.conns[s]; exists {
+	if _, exists := b.conns[conn]; exists {
 		b.mu.Unlock()
 		return
 	}
-	b.conns[s] = struct{}{}
-	b.hub.Register(ctx, s)
+	b.conns[conn] = struct{}{}
+	b.hub.Register(ctx, conn)
 	b.updateConnectionGauge()
 	b.mu.Unlock()
 }
@@ -514,22 +688,35 @@ func (b *Broadcaster) Register(ctx context.Context, s *zsse.SSE) {
 // Unregister removes a connection from the local hub and releases any Redis
 // topic subscriptions that only existed for it. The internal hub also calls the
 // same cleanup when it unregisters a connection after a failed broadcast.
-func (b *Broadcaster) Unregister(ctx context.Context, s *zsse.SSE) {
-	b.hub.Unregister(ctx, s)
-	b.releaseConn(s)
+func (b *Broadcaster) Unregister(ctx context.Context, conn zsse.Connection) {
+	b.mu.Lock()
+	registered := b.registeredLocked(conn)
+	b.mu.Unlock()
+
+	b.hub.Unregister(ctx, registered)
+	b.releaseConn(conn)
+}
+
+// registeredLocked returns the value the hub holds for conn. Callers must hold
+// b.mu.
+func (b *Broadcaster) registeredLocked(conn zsse.Connection) zsse.Connection {
+	if wrapper, ok := b.regWrappers[conn]; ok {
+		return wrapper
+	}
+	return conn
 }
 
 // Subscribe adds a connection to a local topic and, for the first local
 // subscriber, to the topic's Redis channel. A connection the hub has already
 // unregistered, for example after a failed broadcast, is not added again.
 // Subscribe is ignored after the Broadcaster is closed.
-func (b *Broadcaster) Subscribe(ctx context.Context, s *zsse.SSE, topic string) {
+func (b *Broadcaster) Subscribe(ctx context.Context, conn zsse.Connection, topic string) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
 		return
 	}
-	if _, ok := b.conns[s]; !ok {
+	if _, ok := b.conns[conn]; !ok {
 		b.mu.Unlock()
 		return
 	}
@@ -537,18 +724,18 @@ func (b *Broadcaster) Subscribe(ctx context.Context, s *zsse.SSE, topic string) 
 	// removes this connection before the check above or removes the topic
 	// after this call; it cannot miss a late re-add. A held connection is not
 	// in the hub yet; resumeAfterReplay adds its tracked topics.
-	if _, held := b.held[s]; !held {
-		b.hub.Subscribe(ctx, s, topic)
+	if _, held := b.held[conn]; !held {
+		b.hub.Subscribe(ctx, b.registeredLocked(conn), topic)
 	}
 	if topic == "" {
 		b.mu.Unlock()
 		return
 	}
 
-	topics := b.connTopics[s]
+	topics := b.connTopics[conn]
 	if topics == nil {
 		topics = make(map[string]struct{})
-		b.connTopics[s] = topics
+		b.connTopics[conn] = topics
 	}
 	if _, ok := topics[topic]; ok {
 		b.mu.Unlock()
@@ -567,14 +754,14 @@ func (b *Broadcaster) Subscribe(ctx context.Context, s *zsse.SSE, topic string) 
 // Unsubscribe removes a connection from a local topic and releases the Redis
 // channel when no local subscribers remain. Duplicate subscribes are ignored,
 // so an unmatched unsubscribe does not underflow the topic count.
-func (b *Broadcaster) Unsubscribe(ctx context.Context, s *zsse.SSE, topic string) {
+func (b *Broadcaster) Unsubscribe(ctx context.Context, conn zsse.Connection, topic string) {
 	b.mu.Lock()
-	b.hub.Unsubscribe(ctx, s, topic)
+	b.hub.Unsubscribe(ctx, b.registeredLocked(conn), topic)
 	if topic == "" {
 		b.mu.Unlock()
 		return
 	}
-	topics := b.connTopics[s]
+	topics := b.connTopics[conn]
 	if topics == nil {
 		b.mu.Unlock()
 		return
@@ -585,7 +772,7 @@ func (b *Broadcaster) Unsubscribe(ctx context.Context, s *zsse.SSE, topic string
 	}
 	delete(topics, topic)
 	if len(topics) == 0 {
-		delete(b.connTopics, s)
+		delete(b.connTopics, conn)
 	}
 	b.topicSubs[topic]--
 	last := b.topicSubs[topic] <= 0
@@ -603,24 +790,37 @@ func (b *Broadcaster) Unsubscribe(ctx context.Context, s *zsse.SSE, topic string
 // subscriptions. It is called when the connection leaves the local hub,
 // including when the hub removes it after a failed broadcast. It is safe to
 // call more than once.
-func (b *Broadcaster) releaseConn(s *zsse.SSE) {
+func (b *Broadcaster) releaseConn(conn zsse.Connection) {
 	b.mu.Lock()
-	delete(b.conns, s)
-	if buf := b.held[s]; buf != nil {
-		b.replayBufferBytes -= buf.bytes
+	// The hub may call this through OnUnregister with a dedup wrapper; map it
+	// back to the caller-owned connection used as the bookkeeping key.
+	origin := conn
+	if original, ok := b.wrapperOrigins[conn]; ok {
+		origin = original
 	}
-	delete(b.held, s)
+	registered := b.registeredLocked(origin)
+	// Drop wrapper mappings together with the connection they belong to.
+	delete(b.wrapperOrigins, conn)
+	delete(b.wrapperOrigins, registered)
+	delete(b.regWrappers, origin)
+
+	delete(b.conns, origin)
+	if buf, held := b.held[origin]; held {
+		b.replayBufferBytes -= buf.bytes
+		b.heldCount.Add(-1)
+	}
+	delete(b.held, origin)
 	b.updateConnectionGauge()
 	// Empty-topic subscriptions are local-only and not tracked, so remove any
 	// membership unconditionally.
-	b.hub.Unsubscribe(b.ctx, s, "")
-	topics := b.connTopics[s]
-	delete(b.connTopics, s)
+	b.hub.Unsubscribe(b.ctx, registered, "")
+	topics := b.connTopics[origin]
+	delete(b.connTopics, origin)
 	var reconcile []string
 	for topic := range topics {
 		// A Subscribe racing with this hook may have re-added the hub topic
 		// after Hub.Unregister removed it, so remove it again.
-		b.hub.Unsubscribe(b.ctx, s, topic)
+		b.hub.Unsubscribe(b.ctx, registered, topic)
 		b.topicSubs[topic]--
 		if b.topicSubs[topic] <= 0 {
 			delete(b.topicSubs, topic)
@@ -643,13 +843,22 @@ func (b *Broadcaster) releaseConn(s *zsse.SSE) {
 // A failed command is retried in the background while the broadcaster is open.
 func (b *Broadcaster) reconcile(topic string) {
 	b.redisMu.Lock()
-	err := b.applySubscription(topic, false)
+	issued, err := b.applySubscription(topic, false)
 	b.redisMu.Unlock()
 	if err == nil {
-		b.clearSubRetry(topic)
+		// A no-op reconcile must not clear a retry scheduled for an earlier
+		// failed command. The desired and requested states match, but Redis
+		// may not have applied the subscription, so the retry still matters.
+		if issued {
+			b.clearSubRetry(topic)
+		}
 		return
 	}
+	b.subscriptionFailed(topic, err)
+}
 
+// subscriptionFailed records a failed subscription command and reports it.
+func (b *Broadcaster) subscriptionFailed(topic string, err error) {
 	b.mu.Lock()
 	closed := b.closed
 	b.mu.Unlock()
@@ -665,7 +874,7 @@ func (b *Broadcaster) reconcile(topic string) {
 // desired refcount. When force is set, the command is issued even when the
 // desired and applied states match, which is how a previously failed command
 // is retried. Callers must hold redisMu.
-func (b *Broadcaster) applySubscription(topic string, force bool) error {
+func (b *Broadcaster) applySubscription(topic string, force bool) (bool, error) {
 	b.mu.Lock()
 	want := b.topicSubs[topic] > 0
 	closed := b.closed
@@ -673,7 +882,7 @@ func (b *Broadcaster) applySubscription(topic string, force bool) error {
 	b.mu.Unlock()
 
 	if closed || ops == nil || (!force && want == b.appliedSubs[topic]) {
-		return nil
+		return false, nil
 	}
 
 	var err error
@@ -692,7 +901,127 @@ func (b *Broadcaster) applySubscription(topic string, force bool) error {
 	} else {
 		delete(b.appliedSubs, topic)
 	}
+	return true, err
+}
+
+// subscribeAndWait forces a topic subscription and waits for Redis to confirm
+// it. Forcing matters when an earlier command failed: appliedSubs records the
+// requested state, so a normal reconcile would treat the subscription as
+// already applied even though Redis may not have it.
+func (b *Broadcaster) subscribeAndWait(topic string) error {
+	if b.subscribeTimeout < 0 {
+		b.reconcile(topic)
+		return nil
+	}
+	channel := b.channel(topic)
+	key := subConfirmKey{channel: channel, kind: "subscribe"}
+	waiter := b.addConfirmWaiter(key)
+	defer b.removeConfirmWaiter(key, waiter)
+
+	b.redisMu.Lock()
+	err := b.forceSubscribe(topic)
+	b.redisMu.Unlock()
+	if err == nil {
+		err = b.waitConfirm(waiter)
+	}
+	if err != nil {
+		b.subscriptionFailed(topic, err)
+		return err
+	}
+	b.clearSubRetry(topic)
+	return nil
+}
+
+// forceSubscribe issues SUBSCRIBE for topic and records the requested state.
+// Callers must hold redisMu.
+func (b *Broadcaster) forceSubscribe(topic string) error {
+	b.mu.Lock()
+	ops := b.subOps
+	closed := b.closed
+	b.mu.Unlock()
+	if closed || ops == nil {
+		return errors.New("sse/redis: broadcaster is closed")
+	}
+	err := ops.Subscribe(b.ctx, b.channel(topic))
+	b.appliedSubs[topic] = true
 	return err
+}
+
+// addConfirmWaiter registers interest in the next confirmation for key.
+// Multiple replays can wait on the same channel, so waiters are a list.
+func (b *Broadcaster) addConfirmWaiter(key subConfirmKey) chan struct{} {
+	waiter := make(chan struct{})
+	b.confirmMu.Lock()
+	b.confirmWaiters[key] = append(b.confirmWaiters[key], waiter)
+	b.confirmMu.Unlock()
+	return waiter
+}
+
+// removeConfirmWaiter drops a waiter that was not confirmed in time.
+func (b *Broadcaster) removeConfirmWaiter(key subConfirmKey, waiter chan struct{}) {
+	b.confirmMu.Lock()
+	waiters := b.confirmWaiters[key]
+	for i, candidate := range waiters {
+		if candidate != waiter {
+			continue
+		}
+		waiters = append(waiters[:i], waiters[i+1:]...)
+		break
+	}
+	if len(waiters) == 0 {
+		delete(b.confirmWaiters, key)
+	} else {
+		b.confirmWaiters[key] = waiters
+	}
+	b.confirmMu.Unlock()
+}
+
+// observeSubscription records a Pub/Sub subscription confirmation. It closes
+// the global readiness signal and wakes a matching waiter.
+func (b *Broadcaster) observeSubscription(sub *redis.Subscription) {
+	if sub == nil {
+		return
+	}
+	if sub.Kind == "subscribe" && sub.Channel == b.channel("") {
+		b.readyOnce.Do(func() { close(b.ready) })
+	}
+	key := subConfirmKey{channel: sub.Channel, kind: sub.Kind}
+	b.confirmMu.Lock()
+	waiters := b.confirmWaiters[key]
+	delete(b.confirmWaiters, key)
+	for _, waiter := range waiters {
+		close(waiter)
+	}
+	b.confirmMu.Unlock()
+}
+
+// waitConfirm waits for a subscription confirmation, bounded by
+// SubscribeTimeout.
+func (b *Broadcaster) waitConfirm(waiter chan struct{}) error {
+	timer := time.NewTimer(b.subscribeTimeout)
+	defer timer.Stop()
+	select {
+	case <-waiter:
+		return nil
+	case <-b.ctx.Done():
+		return errors.New("sse/redis: broadcaster is closed")
+	case <-timer.C:
+		return fmt.Errorf(
+			"sse/redis: timed out after %v waiting for subscription confirmation",
+			b.subscribeTimeout,
+		)
+	}
+}
+
+// waitReady waits for the global channel confirmation, bounded by
+// SubscribeTimeout. A negative timeout disables the wait.
+func (b *Broadcaster) waitReady() error {
+	if b.subscribeTimeout < 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, b.subscribeTimeout)
+	defer cancel()
+	return b.WaitReady(ctx)
 }
 
 func (b *Broadcaster) clearSubRetry(topic string) {
@@ -752,21 +1081,13 @@ func (b *Broadcaster) retrySubscription(topic string) {
 	}
 	b.mu.Unlock()
 
-	err := b.applySubscription(topic, true)
+	_, err := b.applySubscription(topic, true)
 	b.redisMu.Unlock()
 	if err == nil {
 		b.clearSubRetry(topic)
 		return
 	}
-
-	b.mu.Lock()
-	closed := b.closed
-	b.mu.Unlock()
-	if closed {
-		return
-	}
-	b.scheduleSubRetry(topic)
-	b.report(fmt.Errorf("sse/redis: reconcile %q: %w", topic, err))
+	b.subscriptionFailed(topic, err)
 }
 
 // Broadcast sends an event to all local connections and publishes it for the
@@ -813,12 +1134,54 @@ func (b *Broadcaster) BroadcastTo(ctx context.Context, topic string, event zsse.
 // replays events after the request's Last-Event-ID before releasing live
 // delivery. Live events for the subscription are buffered during replay and
 // flushed in order afterwards; events whose ID was already replayed are
-// skipped when a publisher rebroadcasts them. Pass an empty topic for the
-// global stream. Multiple topics may be supplied.
+// skipped, including when a publisher rebroadcasts them after replay finishes.
+// Pass an empty topic for the global stream. Multiple topics may be supplied.
+//
+// A replayer scoped to a topic (see TopicReplayer) must replay a topic that is
+// also one of the live subscription topics; otherwise replay and live delivery
+// would cover different event sets. The mismatch is reported before any
+// response bytes are written.
 //
 // Without a Last-Event-ID header, WithReplay registers and subscribes the
 // connection without holding delivery.
 func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replayer zsse.Replayer, topics ...string) (*zsse.SSE, error) {
+	lastID := r.Header.Get(httpx.HeaderLastEventId)
+	if lastID != "" {
+		if replayer == nil {
+			return nil, errors.New("sse/redis: Last-Event-ID header present but no replayer configured")
+		}
+		if scoped, ok := replayer.(TopicReplayer); ok {
+			if topic := scoped.ReplayTopic(); topic != "" && !slices.Contains(topics, topic) {
+				return nil, fmt.Errorf(
+					"sse/redis: replayer is scoped to topic %q, which is not one of the subscription topics",
+					topic,
+				)
+			}
+		}
+		// Take a replay slot before validation and preflight so a burst of
+		// requests cannot multiply metadata lookups.
+		if b.replaySlots != nil {
+			select {
+			case b.replaySlots <- struct{}{}:
+				defer func() { <-b.replaySlots }()
+			default:
+				return nil, errors.New("sse/redis: too many concurrent replays")
+			}
+		}
+		// Validate before creating the stream so an invalid ID can still return
+		// a normal HTTP error instead of failing after the response is committed.
+		if validator, ok := replayer.(zsse.ReplayIDValidator); ok {
+			if err := validator.ValidateReplayID(lastID); err != nil {
+				return nil, err
+			}
+		}
+		if preflight, ok := replayer.(interface{ preflightReplay(string) error }); ok {
+			if err := preflight.preflightReplay(lastID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	stream, err := zsse.New(w, r)
 	if err != nil {
 		return nil, err
@@ -830,7 +1193,6 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 		_ = stream.Close()
 		return nil, errors.New("sse/redis: broadcaster is closed")
 	}
-	lastID := r.Header.Get(httpx.HeaderLastEventId)
 	if lastID == "" {
 		b.Register(r.Context(), stream)
 		for _, topic := range topics {
@@ -840,18 +1202,18 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 		}
 		return stream, nil
 	}
-	if replayer == nil {
-		_ = stream.Close()
-		return nil, errors.New("sse/redis: Last-Event-ID header present but no replayer configured")
-	}
 
 	if err := b.holdForReplay(stream, topics); err != nil {
+		b.releaseConn(stream)
 		_ = stream.Close()
 		return nil, err
 	}
 
 	replayed := newReplayTracker(lastID, b.maxReplayDedupIDs)
 	_, err = replayer.Replay(lastID, func(event zsse.Event) error {
+		if err := b.checkReplayEventSize(event); err != nil {
+			return err
+		}
 		replayed.record(event.ID)
 		return b.sendDuringReplay(w, stream, event)
 	})
@@ -868,7 +1230,7 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 
 // holdForReplay registers and subscribes a connection without adding it to the
 // local hub, so deliverLocal buffers its events until replay finishes.
-func (b *Broadcaster) holdForReplay(s *zsse.SSE, configured []string) error {
+func (b *Broadcaster) holdForReplay(conn zsse.Connection, configured []string) error {
 	b.replayMu.Lock()
 	b.mu.Lock()
 	if b.closed {
@@ -876,41 +1238,55 @@ func (b *Broadcaster) holdForReplay(s *zsse.SSE, configured []string) error {
 		b.replayMu.Unlock()
 		return errors.New("sse/redis: broadcaster is closed")
 	}
-	b.conns[s] = struct{}{}
-	b.held[s] = &heldBuffer{}
+	b.conns[conn] = struct{}{}
+	b.held[conn] = &heldBuffer{}
+	b.heldCount.Add(1)
 	b.updateConnectionGauge()
-	var first []string
+	var subscribed []string
 	for _, topic := range configured {
 		if topic == "" {
 			continue
 		}
-		topics := b.connTopics[s]
+		topics := b.connTopics[conn]
 		if topics == nil {
 			topics = make(map[string]struct{})
-			b.connTopics[s] = topics
+			b.connTopics[conn] = topics
 		}
 		if _, ok := topics[topic]; ok {
 			continue
 		}
 		topics[topic] = struct{}{}
 		b.topicSubs[topic]++
-		if b.topicSubs[topic] == 1 {
-			first = append(first, topic)
-		}
+		subscribed = append(subscribed, topic)
 	}
 	b.mu.Unlock()
 	b.replayMu.Unlock()
 
-	for _, topic := range first {
-		b.reconcile(topic)
+	// Wait for the global subscription before reading the stream tail.
+	// Otherwise an event published between the tail read and the server
+	// applying SUBSCRIBE would be neither replayed nor delivered live.
+	if err := b.waitReady(); err != nil {
+		return fmt.Errorf("sse/redis: wait for subscription: %w", err)
+	}
+	for _, topic := range subscribed {
+		if err := b.subscribeAndWait(topic); err != nil {
+			return fmt.Errorf("sse/redis: subscribe %q: %w", topic, err)
+		}
 	}
 	return nil
 }
 
 // resumeAfterReplay flushes buffered live events while continuing to buffer
-// new ones, then atomically adds the connection to the local hub so subsequent
-// events take the normal path.
-func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, s *zsse.SSE, replayed *replayTracker) error {
+// new ones, then atomically adds a dedup wrapper for the connection to the
+// local hub. The wrapper stays registered so events that were published during
+// replay and are still queued in the Pub/Sub channel are not delivered twice.
+func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, conn zsse.Connection, replayed *replayTracker) error {
+	filtered := &replayFilterConn{
+		Connection:   conn,
+		tracker:      replayed,
+		w:            w,
+		writeTimeout: b.hub.WriteTimeout,
+	}
 	for {
 		b.replayMu.Lock()
 		b.mu.Lock()
@@ -919,19 +1295,20 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, s *zsse.SSE, repl
 			b.replayMu.Unlock()
 			return errors.New("broadcaster closed during replay")
 		}
-		if _, ok := b.conns[s]; !ok {
+		if _, ok := b.conns[conn]; !ok {
 			b.mu.Unlock()
 			b.replayMu.Unlock()
 			return errors.New("connection unregistered during replay")
 		}
-		buf := b.held[s]
+		buf := b.held[conn]
 		batch := buf.events
 		buf.events = nil
 		b.replayBufferBytes -= buf.bytes
 		buf.bytes = 0
 		b.updateReplayBufferGauge()
 		if buf.overflow {
-			delete(b.held, s)
+			delete(b.held, conn)
+			b.heldCount.Add(-1)
 			b.mu.Unlock()
 			b.replayMu.Unlock()
 			return fmt.Errorf(
@@ -940,10 +1317,13 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, s *zsse.SSE, repl
 			)
 		}
 		if len(batch) == 0 {
-			delete(b.held, s)
-			b.hub.Register(b.ctx, s)
-			for topic := range b.connTopics[s] {
-				b.hub.Subscribe(b.ctx, s, topic)
+			delete(b.held, conn)
+			b.heldCount.Add(-1)
+			b.regWrappers[conn] = filtered
+			b.wrapperOrigins[filtered] = conn
+			b.hub.Register(b.ctx, filtered)
+			for topic := range b.connTopics[conn] {
+				b.hub.Subscribe(b.ctx, filtered, topic)
 			}
 			b.mu.Unlock()
 			b.replayMu.Unlock()
@@ -956,7 +1336,7 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, s *zsse.SSE, repl
 			if replayed.duplicate(event.ID) {
 				continue
 			}
-			if err := b.sendDuringReplay(w, s, event); err != nil {
+			if err := b.sendDuringReplay(w, conn, event); err != nil {
 				return err
 			}
 		}
@@ -967,16 +1347,42 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, s *zsse.SSE, repl
 // slow client cannot block catch-up indefinitely. It fails closed when the
 // ResponseWriter does not support write deadlines; set WriteTimeout negative
 // to allow writers without deadline support.
-func (b *Broadcaster) sendDuringReplay(w http.ResponseWriter, s *zsse.SSE, event zsse.Event) error {
+func (b *Broadcaster) sendDuringReplay(w http.ResponseWriter, conn zsse.Connection, event zsse.Event) error {
 	if b.hub.WriteTimeout <= 0 {
-		return s.Send(event)
+		return conn.Send(event)
 	}
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Now().Add(b.hub.WriteTimeout)); err != nil {
 		return fmt.Errorf("set replay write deadline: %w", err)
 	}
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	return s.Send(event)
+	return conn.Send(event)
+}
+
+// checkReplayEventSize enforces MaxEventBytes for events produced by a
+// replayer. The built-in Replayer bounds stored events, but a custom replayer
+// can return arbitrary events.
+func (b *Broadcaster) checkReplayEventSize(event zsse.Event) error {
+	if b.maxEventBytes <= 0 {
+		return nil
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		b.incDropped()
+		err = fmt.Errorf("sse/redis: marshal replayed event: %w", err)
+		b.report(err)
+		return err
+	}
+	if len(data) <= b.maxEventBytes {
+		return nil
+	}
+	b.incDropped()
+	err = fmt.Errorf(
+		"sse/redis: replayed event is %d bytes, exceeding MaxEventBytes %d",
+		len(data), b.maxEventBytes,
+	)
+	b.report(err)
+	return err
 }
 
 func replayEventCost(event zsse.Event) int {
@@ -1034,9 +1440,9 @@ func (b *Broadcaster) Close() error {
 		b.pubsub = nil
 		b.subOps = nil
 		b.cancel()
-		conns := make([]*zsse.SSE, 0, len(b.conns))
-		for s := range b.conns {
-			conns = append(conns, s)
+		conns := make([]zsse.Connection, 0, len(b.conns))
+		for conn := range b.conns {
+			conns = append(conns, b.registeredLocked(conn))
 		}
 		b.mu.Unlock()
 
@@ -1045,9 +1451,9 @@ func (b *Broadcaster) Close() error {
 				err = closeErr
 			}
 		}
-		for _, s := range conns {
-			b.hub.Unregister(b.ctx, s)
-			_ = s.Close()
+		for _, conn := range conns {
+			b.hub.Unregister(b.ctx, conn)
+			_ = conn.Close()
 		}
 	})
 	return err
@@ -1099,7 +1505,7 @@ func (b *Broadcaster) publishData(ctx context.Context, channel string, data []by
 
 func (b *Broadcaster) run(pubsub *redis.PubSub) {
 	defer close(b.done)
-	ch := pubsub.Channel()
+	ch := pubsub.ChannelWithSubscriptions()
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -1109,6 +1515,38 @@ func (b *Broadcaster) run(pubsub *redis.PubSub) {
 				b.reportChannelClose()
 				return
 			}
+			switch m := msg.(type) {
+			case *redis.Subscription:
+				b.observeSubscription(m)
+			case *redis.Message:
+				b.enqueueMessage(m)
+			}
+		}
+	}
+}
+
+// enqueueMessage hands a Pub/Sub message to the local dispatcher. The reader
+// never waits for local writes, so subscription confirmations and health
+// checks stay responsive while a slow client is being written to.
+func (b *Broadcaster) enqueueMessage(msg *redis.Message) {
+	if b.dispatch == nil {
+		b.handle(msg)
+		return
+	}
+	select {
+	case b.dispatch <- msg:
+	default:
+		b.incDropped()
+		b.report(fmt.Errorf("sse/redis: message queue full; message on %q dropped", msg.Channel))
+	}
+}
+
+func (b *Broadcaster) dispatchMessages() {
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case msg := <-b.dispatch:
 			b.handle(msg)
 		}
 	}
@@ -1169,39 +1607,43 @@ func (b *Broadcaster) deliverLocal(ctx context.Context, topic string, event zsse
 	b.replayMu.RLock()
 	defer b.replayMu.RUnlock()
 
-	b.mu.Lock()
-	for s, buf := range b.held {
-		if topic != "" {
-			topics := b.connTopics[s]
-			if topics == nil {
+	// Most broadcasts have no connection catching up, so skip b.mu and the
+	// held scan entirely in that case.
+	if b.heldCount.Load() > 0 {
+		b.mu.Lock()
+		for s, buf := range b.held {
+			if topic != "" {
+				topics := b.connTopics[s]
+				if topics == nil {
+					continue
+				}
+				if _, ok := topics[topic]; !ok {
+					continue
+				}
+			}
+			if buf.overflow {
 				continue
 			}
-			if _, ok := topics[topic]; !ok {
+			cost := replayEventCost(event)
+			perConnExceeded := b.maxReplayBufferBytesPerConnection > 0 &&
+				buf.bytes+cost > b.maxReplayBufferBytesPerConnection
+			globalExceeded := b.maxReplayBufferBytes > 0 &&
+				b.replayBufferBytes+cost > b.maxReplayBufferBytes
+			if perConnExceeded || globalExceeded {
+				b.replayBufferBytes -= buf.bytes
+				buf.events = nil
+				buf.bytes = 0
+				buf.overflow = true
+				b.incReplayOverflow()
 				continue
 			}
+			buf.events = append(buf.events, event)
+			buf.bytes += cost
+			b.replayBufferBytes += cost
 		}
-		if buf.overflow {
-			continue
-		}
-		cost := replayEventCost(event)
-		perConnExceeded := b.maxReplayBufferBytesPerConnection > 0 &&
-			buf.bytes+cost > b.maxReplayBufferBytesPerConnection
-		globalExceeded := b.maxReplayBufferBytes > 0 &&
-			b.replayBufferBytes+cost > b.maxReplayBufferBytes
-		if perConnExceeded || globalExceeded {
-			b.replayBufferBytes -= buf.bytes
-			buf.events = nil
-			buf.bytes = 0
-			buf.overflow = true
-			b.incReplayOverflow()
-			continue
-		}
-		buf.events = append(buf.events, event)
-		buf.bytes += cost
-		b.replayBufferBytes += cost
+		b.updateReplayBufferGauge()
+		b.mu.Unlock()
 	}
-	b.updateReplayBufferGauge()
-	b.mu.Unlock()
 
 	if topic == "" {
 		b.hub.Broadcast(ctx, event)

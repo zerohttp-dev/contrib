@@ -1,13 +1,37 @@
-package storage
+package redis
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
-	"github.com/alexferl/zerohttp/storage"
 	"github.com/redis/go-redis/v9"
+	"go.zerohttp.dev/zerohttp/v2/storage"
 )
+
+const (
+	defaultLockTTL      = 30 * time.Second
+	defaultMaxKeyLength = 512
+	minKeyLength        = len("sha256:") + sha256.Size*2
+	lockKeyPrefix       = "lock:"
+	keyHashPrefix       = "sha256:"
+)
+
+// releaseLockScript deletes a lock key only when it still holds the caller's
+// token. It makes Unlock a compare-and-delete, so a lease that expired while
+// its holder was running cannot release a lock now owned by another caller.
+const releaseLockScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+`
 
 // Client is the minimal interface for Redis operations used by Storage.
 // This interface accepts:
@@ -20,8 +44,17 @@ type Client interface {
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
 	SetArgs(ctx context.Context, key string, value any, a redis.SetArgs) *redis.StatusCmd
 	Del(ctx context.Context, keys ...string) *redis.IntCmd
+	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
 	TTL(ctx context.Context, key string) *redis.DurationCmd
-	Close() error
+}
+
+// newLockToken returns an opaque token that identifies a lock lease.
+func newLockToken() (storage.LockToken, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("generate lock token: %w", err)
+	}
+	return storage.LockToken(hex.EncodeToString(buf[:])), nil
 }
 
 // Storage implements storage.Storage using Redis as the backend.
@@ -29,57 +62,131 @@ type Client interface {
 // building block for custom Store implementations.
 //
 // Storage also implements:
+//   - storage.Claimer (Claim for atomic set-if-absent)
 //   - storage.Locker (Lock/Unlock for distributed locking)
 //   - storage.Inspector (TTL for key introspection)
 //
 // The client can be *redis.Client, *redis.ClusterClient, redis.UniversalClient,
 // or any type implementing the Client interface.
 type Storage struct {
-	client    Client
-	keyPrefix string
-	lockTTL   time.Duration
+	client       Client
+	keyPrefix    string
+	lockTTL      time.Duration
+	maxKeyLength int
 }
 
 // Config configures a Storage.
 type Config struct {
-	// KeyPrefix is prepended to all keys. Optional.
+	// KeyPrefix is prepended to all keys. A separator is inserted when the
+	// prefix does not already end with a colon. Optional.
 	KeyPrefix string
 	// LockTTL is the default TTL for distributed locks. Defaults to 30 seconds.
+	// Negative values are rejected.
 	LockTTL time.Duration
+	// MaxKeyLength is the maximum length of a Redis key. Longer keys are
+	// replaced by a SHA-256 digest. Defaults to 512. Redis maxmemory-policy,
+	// not this store, bounds the total number of keys.
+	MaxKeyLength int
+}
+
+// DefaultConfig returns the default configuration for Storage.
+func DefaultConfig() Config {
+	return Config{
+		LockTTL:      defaultLockTTL,
+		MaxKeyLength: defaultMaxKeyLength,
+	}
 }
 
 // New creates a new Redis-backed storage adapter.
 // The client can be *redis.Client, *redis.ClusterClient, redis.UniversalClient,
-// or any type implementing the Client interface.
-// Config is passed as variadic struct (allowing inline construction).
+// or any type implementing the Client interface. New panics when client is nil,
+// when more than one config is passed, or when a config value is invalid.
+// The caller owns the client and is responsible for closing it.
 func New(client Client, cfg ...Config) *Storage {
-	s := &Storage{
-		client:  client,
-		lockTTL: 30 * time.Second, // Default lock TTL
+	if isNilClient(client) {
+		panic("storage/redis: nil client")
+	}
+	if len(cfg) > 1 {
+		panic("storage/redis: at most one config is accepted")
 	}
 
-	if len(cfg) > 0 {
-		c := cfg[0]
-		s.keyPrefix = c.KeyPrefix
-		if c.LockTTL > 0 {
-			s.lockTTL = c.LockTTL
+	c := DefaultConfig()
+	if len(cfg) == 1 {
+		user := cfg[0]
+		if user.KeyPrefix != "" {
+			c.KeyPrefix = user.KeyPrefix
+		}
+		if user.LockTTL != 0 {
+			if user.LockTTL < 0 {
+				panic("storage/redis: LockTTL must not be negative")
+			}
+			c.LockTTL = user.LockTTL
+		}
+		if user.MaxKeyLength != 0 {
+			if user.MaxKeyLength < minKeyLength {
+				panic(fmt.Sprintf("storage/redis: MaxKeyLength must be at least %d", minKeyLength))
+			}
+			c.MaxKeyLength = user.MaxKeyLength
 		}
 	}
 
-	return s
+	return &Storage{
+		client:       client,
+		keyPrefix:    c.KeyPrefix,
+		lockTTL:      c.LockTTL,
+		maxKeyLength: c.MaxKeyLength,
+	}
+}
+
+// isNilClient reports whether client is nil or a typed nil pointer.
+func isNilClient(client Client) bool {
+	if client == nil {
+		return true
+	}
+	v := reflect.ValueOf(client)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// joinPrefix joins prefix and key with exactly one colon.
+func joinPrefix(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	if strings.HasSuffix(prefix, ":") {
+		return prefix + key
+	}
+	return prefix + ":" + key
+}
+
+// hashKey returns the hex-encoded SHA-256 digest of key.
+func hashKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+// capKey replaces a key longer than max with a SHA-256 digest.
+func capKey(key string, max int) string {
+	if max <= 0 || len(key) <= max {
+		return key
+	}
+	hashed := keyHashPrefix + hashKey(key)
+	if len(hashed) > max {
+		return hashed[:max]
+	}
+	return hashed
 }
 
 // makeKey creates a Redis key with optional prefix.
 func (s *Storage) makeKey(key string) string {
-	if s.keyPrefix != "" {
-		return s.keyPrefix + key
-	}
-	return key
+	return capKey(joinPrefix(s.keyPrefix, key), s.maxKeyLength)
 }
 
-// makeLockKey creates the lock key for a given storage key.
+// makeLockKey creates the lock key for a given storage key. Lock keys live in
+// a reserved "lock:" namespace and hash the data key, so a data key cannot
+// collide with the lock for another key unless it matches the reserved prefix
+// and the hash exactly.
 func (s *Storage) makeLockKey(key string) string {
-	return s.makeKey(key) + ":lock"
+	return capKey(joinPrefix(s.keyPrefix, lockKeyPrefix+hashKey(key)), s.maxKeyLength)
 }
 
 // Get retrieves a value by key from Redis.
@@ -96,9 +203,13 @@ func (s *Storage) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-// Set stores a value with the given TTL.
+// Set stores a value with the given TTL. A zero TTL stores the value without
+// expiry; a negative TTL is rejected.
 // Returns an error if the operation fails.
 func (s *Storage) Set(ctx context.Context, key string, val []byte, ttl time.Duration) error {
+	if ttl < 0 {
+		return fmt.Errorf("storage/redis: negative TTL %v", ttl)
+	}
 	return s.client.Set(ctx, s.makeKey(key), val, ttl).Err()
 }
 
@@ -108,42 +219,70 @@ func (s *Storage) Delete(ctx context.Context, key string) error {
 	return s.client.Del(ctx, s.makeKey(key)).Err()
 }
 
-// Lock acquires an exclusive lock for the given key using Redis SET NX.
-// Returns true if the lock was acquired, false if already locked.
-// A non-positive ttl uses the configured LockTTL (default 30 seconds).
-// This implements the storage.Locker interface.
-func (s *Storage) Lock(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	if ttl <= 0 {
-		ttl = s.lockTTL
+// Claim stores a value only when the key does not already exist, using Redis
+// SET NX. It returns true when this caller created the key and false when the
+// key already existed. This implements the storage.Claimer interface.
+func (s *Storage) Claim(ctx context.Context, key string, val []byte, ttl time.Duration) (bool, error) {
+	if ttl < 0 {
+		return false, fmt.Errorf("storage/redis: negative TTL %v", ttl)
 	}
-	lockKey := s.makeLockKey(key)
-	cmd := s.client.SetArgs(ctx, lockKey, "1", redis.SetArgs{
+	_, err := s.client.SetArgs(ctx, s.makeKey(key), val, redis.SetArgs{
 		Mode: "NX",
 		TTL:  ttl,
-	})
-	_, err := cmd.Result()
+	}).Result()
 	if errors.Is(err, redis.Nil) {
-		// Key already exists - lock not acquired
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	// Lock acquired
 	return true, nil
 }
 
-// Unlock releases the lock for the given key.
-// Returns an error if the unlock operation fails.
-//
-// Note: zerohttp's storage.Locker interface does not pass the lock token to
-// Unlock, so ownership cannot be verified here. Callers must use a key that is
-// unique to the lock holder (for example an idempotency key) and must not rely
-// on Unlock after the TTL may have expired.
+// Lock acquires an exclusive lease for the given key using Redis SET NX. It
+// stores a unique token as the lock value and returns that token to the caller.
+// A non-positive ttl uses the configured LockTTL (default 30 seconds).
 // This implements the storage.Locker interface.
-func (s *Storage) Unlock(ctx context.Context, key string) error {
+func (s *Storage) Lock(ctx context.Context, key string, ttl time.Duration) (storage.LockToken, bool, error) {
+	if ttl <= 0 {
+		ttl = s.lockTTL
+	}
+
+	token, err := newLockToken()
+	if err != nil {
+		return "", false, err
+	}
+
 	lockKey := s.makeLockKey(key)
-	return s.client.Del(ctx, lockKey).Err()
+	_, err = s.client.SetArgs(ctx, lockKey, string(token), redis.SetArgs{
+		Mode: "NX",
+		TTL:  ttl,
+	}).Result()
+	if errors.Is(err, redis.Nil) {
+		// Key already exists - lock not acquired
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// Lock acquired
+	return token, true, nil
+}
+
+// Unlock releases the lease for the given key only if token matches the value
+// stored by Lock. It returns storage.ErrLockNotHeld when the token is stale,
+// for example after the TTL expired and another caller acquired the lock.
+// This implements the storage.Locker interface.
+func (s *Storage) Unlock(ctx context.Context, key string, token storage.LockToken) error {
+	lockKey := s.makeLockKey(key)
+	released, err := s.client.Eval(ctx, releaseLockScript, []string{lockKey}, string(token)).Int64()
+	if err != nil {
+		return err
+	}
+	if released == 0 {
+		return storage.ErrLockNotHeld
+	}
+	return nil
 }
 
 // TTL returns the remaining time-to-live for a key.
@@ -161,15 +300,16 @@ func (s *Storage) TTL(ctx context.Context, key string) (time.Duration, error) {
 	return ttl, nil
 }
 
-// Close releases resources associated with the storage.
-// Returns an error if the close operation fails.
+// Close releases resources associated with the storage. The caller owns the
+// Redis client, so Close does not close it.
 func (s *Storage) Close() error {
-	return s.client.Close()
+	return nil
 }
 
 // compile-time interface checks
 var (
 	_ storage.Storage   = (*Storage)(nil)
+	_ storage.Claimer   = (*Storage)(nil)
 	_ storage.Locker    = (*Storage)(nil)
 	_ storage.Inspector = (*Storage)(nil)
 )

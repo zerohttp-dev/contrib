@@ -4,31 +4,40 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	oteltracer "github.com/alexferl/zerohttp-contrib/middleware/tracer/otel"
-	ztracer "github.com/alexferl/zerohttp/middleware/tracer"
+	otlpsetup "go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	ztracer "go.zerohttp.dev/zerohttp/v2/middleware/tracer"
 )
 
 func main() {
 	ctx := context.Background()
 
-	// Setup tracer with default OTLP HTTP exporter
-	tracerImpl, shutdown, err := oteltracer.NewHTTPDefault(ctx, "zerohttp-example", "localhost:4318", true)
+	// Setup tracer with an OTLP HTTP exporter.
+	tracerImpl, shutdown, err := otlpsetup.NewHTTP(ctx, otlpsetup.Config{
+		ServiceName: "zerohttp-example",
+		Endpoint:    "localhost:4318",
+		Insecure:    true,
+	})
 	if err != nil {
 		log.Fatalf("Failed to create tracer: %v", err)
 	}
-	defer shutdown()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(shutdownCtx)
+	}()
 
 	app := zh.New(zh.Config{Tracer: ztracer.Config{TracerField: tracerImpl}})
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusOK, map[string]string{"message": "Hello!"})
+		return zh.Render.JSON(w, http.StatusOK, map[string]string{"message": "Hello!"})
 	}))
 
 	app.GET("/error", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		return zh.R.JSON(w, http.StatusInternalServerError, map[string]string{"error": "Oops"})
+		return zh.Render.JSON(w, http.StatusInternalServerError, map[string]string{"error": "Oops"})
 	}))
 
-	log.Fatal(app.Start())
+	log.Fatal(app.Start(ctx))
 }

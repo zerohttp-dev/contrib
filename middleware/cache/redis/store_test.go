@@ -1,30 +1,32 @@
-package cache
+package redis
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/alexferl/zerohttp/middleware/cache"
-	"github.com/alexferl/zerohttp/zhtest"
 	"github.com/redis/go-redis/v9"
+	"go.zerohttp.dev/zerohttp/v2/middleware/cache"
+	"go.zerohttp.dev/zerohttp/v2/zhtest"
 )
 
 // mockRedisClient is a mock implementation of Client for testing.
 type mockRedisClient struct {
-	getFunc func(ctx context.Context, key string) *redis.StringCmd
-	setFunc func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
-	delFunc func(ctx context.Context, keys ...string) *redis.IntCmd
+	getFunc     func(ctx context.Context, key string) *redis.StringCmd
+	setFunc     func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
+	delFunc     func(ctx context.Context, keys ...string) *redis.IntCmd
+	closeCalled bool
 }
 
 func (m *mockRedisClient) Get(ctx context.Context, key string) *redis.StringCmd {
 	return m.getFunc(ctx, key)
 }
 
-func (m *mockRedisClient) Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+func (m *mockRedisClient) Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 	return m.setFunc(ctx, key, value, expiration)
 }
 
@@ -36,29 +38,29 @@ func (m *mockRedisClient) Del(ctx context.Context, keys ...string) *redis.IntCmd
 }
 
 func (m *mockRedisClient) Close() error {
+	m.closeCalled = true
 	return nil
 }
 
 func TestNewStore(t *testing.T) {
-	store := New(nil, Config{KeyPrefix: "test:prefix"})
+	store := New(&mockRedisClient{}, Config{KeyPrefix: "test:prefix"})
 	zhtest.AssertNotNil(t, store)
 	zhtest.AssertEqual(t, "test:prefix", store.prefix)
-	zhtest.AssertNil(t, store.client)
 }
 
 func TestNewStore_Defaults(t *testing.T) {
-	store := New(nil)
+	store := New(&mockRedisClient{})
 	zhtest.AssertNotNil(t, store)
-	zhtest.AssertEqual(t, "", store.prefix)
-	zhtest.AssertNil(t, store.client)
+	zhtest.AssertEqual(t, defaultKeyPrefix, store.prefix)
 }
 
 func TestStore_makeKey(t *testing.T) {
 	tests := []struct {
-		name   string
-		prefix string
-		key    string
-		want   string
+		name     string
+		prefix   string
+		noPrefix bool
+		key      string
+		want     string
 	}{
 		{
 			name:   "with prefix",
@@ -67,10 +69,10 @@ func TestStore_makeKey(t *testing.T) {
 			want:   "cache:abc123",
 		},
 		{
-			name:   "without prefix",
-			prefix: "",
-			key:    "abc123",
-			want:   "abc123",
+			name:     "without prefix",
+			noPrefix: true,
+			key:      "abc123",
+			want:     "abc123",
 		},
 		{
 			name:   "empty key",
@@ -82,7 +84,7 @@ func TestStore_makeKey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := New(nil, Config{KeyPrefix: tt.prefix})
+			store := New(&mockRedisClient{}, Config{KeyPrefix: tt.prefix, NoPrefix: tt.noPrefix})
 			got := store.makeKey(tt.key)
 			zhtest.AssertEqual(t, tt.want, got)
 		})
@@ -108,8 +110,9 @@ func TestStore_Get(t *testing.T) {
 	})
 
 	t.Run("cache hit", func(t *testing.T) {
-		// Valid JSON cache record
-		jsonData := `{"status_code":200,"headers":{"Content-Type":["application/json"]},"body":"eyJoZWxsbyI6IndvcmxkIn0=","etag":"\"abc123\"","last_modified":"2024-01-01T00:00:00Z","vary_headers":{"Accept":"application/json"},"stored_at":"2024-01-01T00:00:05Z"}`
+		// A record written by the core cache StorageAdapter uses the Record
+		// field names.
+		jsonData := `{"StatusCode":200,"Headers":{"Content-Type":["application/json"]},"Body":"eyJoZWxsbyI6IndvcmxkIn0=","ETag":"\"abc123\"","LastModified":"2024-01-01T00:00:00Z","VaryHeaders":{"Accept":"application/json"},"StoredAt":"2024-01-01T00:00:05Z"}`
 
 		mockClient := &mockRedisClient{
 			getFunc: func(ctx context.Context, key string) *redis.StringCmd {
@@ -165,11 +168,11 @@ func TestStore_Set(t *testing.T) {
 
 	t.Run("successful set", func(t *testing.T) {
 		var capturedKey string
-		var capturedValue interface{}
+		var capturedValue any
 		var capturedTTL time.Duration
 
 		mockClient := &mockRedisClient{
-			setFunc: func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 				capturedKey = key
 				capturedValue = value
 				capturedTTL = expiration
@@ -195,14 +198,14 @@ func TestStore_Set(t *testing.T) {
 
 		data, ok := capturedValue.([]byte)
 		zhtest.AssertTrue(t, ok)
-		var persisted cacheRecord
+		var persisted cache.Record
 		zhtest.AssertNoError(t, json.Unmarshal(data, &persisted))
 		zhtest.AssertEqual(t, storedAt, persisted.StoredAt)
 	})
 
 	t.Run("redis error", func(t *testing.T) {
 		mockClient := &mockRedisClient{
-			setFunc: func(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd {
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
 				cmd := redis.NewStatusResult("", errors.New("connection refused"))
 				return cmd
 			},
@@ -257,12 +260,105 @@ func TestStore_Delete(t *testing.T) {
 }
 
 func TestStore_Close(t *testing.T) {
-	t.Run("successful close", func(t *testing.T) {
-		mockClient := &mockRedisClient{}
-		store := New(mockClient, Config{KeyPrefix: "test"})
+	mockClient := &mockRedisClient{}
+	store := New(mockClient, Config{KeyPrefix: "test"})
 
-		err := store.Close()
+	zhtest.AssertNoError(t, store.Close())
+	zhtest.AssertFalse(t, mockClient.closeCalled)
+}
 
-		zhtest.AssertNoError(t, err)
+func TestStore_DefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	zhtest.AssertEqual(t, defaultKeyPrefix, cfg.KeyPrefix)
+	zhtest.AssertEqual(t, defaultMaxKeyLength, cfg.MaxKeyLength)
+}
+
+func TestStore_NewValidation(t *testing.T) {
+	zhtest.AssertPanicContains(t, func() { New(nil) }, "nil client")
+	zhtest.AssertPanicContains(t, func() {
+		New(&mockRedisClient{}, Config{}, Config{})
+	}, "at most one config")
+	zhtest.AssertPanicContains(t, func() {
+		New(&mockRedisClient{}, Config{MaxKeyLength: 10})
+	}, "MaxKeyLength")
+}
+
+func TestStore_SetTTL(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("negative ttl", func(t *testing.T) {
+		store := New(&mockRedisClient{})
+		err := store.Set(ctx, "key", cache.Record{}, -time.Second)
+		zhtest.AssertError(t, err)
 	})
+
+	t.Run("zero ttl persists", func(t *testing.T) {
+		var captured time.Duration
+		client := &mockRedisClient{
+			setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
+				captured = expiration
+				return redis.NewStatusResult("OK", nil)
+			},
+		}
+		store := New(client)
+
+		zhtest.AssertNoError(t, store.Set(ctx, "key", cache.Record{}, 0))
+		zhtest.AssertEqual(t, time.Duration(0), captured)
+	})
+}
+
+func TestStore_KeyLengthCap(t *testing.T) {
+	longKey := strings.Repeat("a", 100)
+	store := New(&mockRedisClient{}, Config{MaxKeyLength: minKeyLength})
+
+	key := store.makeKey(longKey)
+	zhtest.AssertTrue(t, len(key) <= minKeyLength)
+	zhtest.AssertEqual(t, key, store.makeKey(longKey))
+	zhtest.AssertNotEqual(t, key, store.makeKey(longKey+"b"))
+}
+
+func TestStore_CrossSchemaWithCoreCodec(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	record := cache.Record{
+		StatusCode:   http.StatusCreated,
+		Headers:      map[string][]string{"Content-Type": {"text/plain"}},
+		Body:         []byte("hello"),
+		ETag:         `"etag"`,
+		LastModified: now.Add(-time.Hour),
+		VaryHeaders:  map[string]string{"Accept": "text/plain"},
+		StoredAt:     now,
+	}
+
+	// A record written by the core cache adapter must decode in the Redis
+	// store without losing any field.
+	coreBytes, err := cache.JSONCodec{}.Marshal(record)
+	zhtest.AssertNoError(t, err)
+
+	getClient := &mockRedisClient{
+		getFunc: func(ctx context.Context, key string) *redis.StringCmd {
+			return redis.NewStringResult(string(coreBytes), nil)
+		},
+	}
+	redisStore := New(getClient, Config{KeyPrefix: "cache"})
+	got, found, err := redisStore.Get(ctx, "cross-key")
+	zhtest.AssertNoError(t, err)
+	zhtest.AssertTrue(t, found)
+	zhtest.AssertDeepEqual(t, record, got)
+
+	// A record written by the Redis store must decode in the core cache
+	// adapter without losing any field.
+	var captured []byte
+	setClient := &mockRedisClient{
+		setFunc: func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd {
+			captured = value.([]byte)
+			return redis.NewStatusCmd(ctx, "OK")
+		},
+	}
+	redisStore = New(setClient, Config{KeyPrefix: "cache"})
+	zhtest.AssertNoError(t, redisStore.Set(ctx, "cross-key", record, time.Minute))
+
+	var decoded cache.Record
+	zhtest.AssertNoError(t, cache.JSONCodec{}.Unmarshal(captured, &decoded))
+	zhtest.AssertDeepEqual(t, record, decoded)
 }

@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	zcautocert "github.com/alexferl/zerohttp-contrib/extensions/autocert"
-	zcwt "github.com/alexferl/zerohttp-contrib/extensions/webtransport"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
+	zcautocert "go.zerohttp.dev/contrib/extensions/autocert/v2"
+	zcwt "go.zerohttp.dev/contrib/extensions/webtransport/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
 	"golang.org/x/crypto/acme/autocert"
 )
 
@@ -30,36 +30,37 @@ func main() {
 		[]string{*domain},
 	)
 
-	// Create zerohttp app with autocert manager
-	app := zh.New(
-		zh.Config{
-			DisableDefaultMiddlewares: true,
-			Addr:                      ":80", // HTTP port for ACME challenges
-			TLS: zh.TLSConfig{
-				Addr: ":443", // HTTPS port
-			},
-			Extensions: zh.ExtensionsConfig{
-				AutocertManager: mgr,
-			},
-		},
-	)
-
-	// Create HTTP/3 server
+	// Create HTTP/3 server. Its handler is set once the app exists.
 	h3 := &http3.Server{
-		Addr:    ":443",
-		Handler: app,
+		Addr: ":443",
 	}
 
 	// Create WebTransport server
 	wtServer := zcwt.New(h3)
+	webtransport.ConfigureHTTP3Server(h3)
 
-	// Set WebTransport server - zerohttp will start it automatically
-	app.SetWebTransportServer(wtServer)
+	// Create zerohttp app with autocert manager
+	app := zh.New(
+		zh.Config{
+			HTTP: zh.HTTPConfig{
+				Addr: ":80", // HTTP port for ACME challenges
+			},
+			DisableBuiltinMiddlewares: true,
+			TLS: zh.TLSConfig{
+				Addr: ":443", // HTTPS port
+			},
+			Extensions: zh.ExtensionsConfig{
+				AutocertManager:    mgr,
+				WebTransportServer: wtServer,
+			},
+		},
+	)
+	h3.Handler = app
 
 	// Serve the HTML client
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Add("Alt-Svc", `h3=":443"; ma=86400`)
-		return zh.R.File(w, r, "static/index.html")
+		return zh.Render.File(w, r, "static/index.html")
 	}))
 
 	// WebTransport endpoint - register CONNECT handler
@@ -73,7 +74,7 @@ func main() {
 	}))
 
 	// Start with AutoTLS - WebTransport starts automatically with Let's Encrypt!
-	log.Fatal(app.StartAutoTLS())
+	log.Fatal(app.Start(context.Background()))
 }
 
 func handleSession(sess *webtransport.Session) {

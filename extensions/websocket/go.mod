@@ -1,8 +1,8 @@
-module github.com/alexferl/zerohttp-contrib/extensions/websocket
+module go.zerohttp.dev/contrib/extensions/websocket/v2
 
 go 1.27.0
 
 require (
-	github.com/alexferl/zerohttp v1.7.0
 	github.com/gorilla/websocket v1.5.3
+	go.zerohttp.dev/zerohttp/v2 v2.0.0
 )

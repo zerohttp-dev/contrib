@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"time"
 
-	zh "github.com/alexferl/zerohttp"
-	jwxjwtauth "github.com/alexferl/zerohttp-contrib/middleware/jwtauth/jwx"
-	redisstorage "github.com/alexferl/zerohttp-contrib/storage/redis"
-	zjwtauth "github.com/alexferl/zerohttp/middleware/jwtauth"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/redis/go-redis/v9"
+	jwxjwtauth "go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2"
+	redisstorage "go.zerohttp.dev/contrib/storage/redis/v2"
+	zh "go.zerohttp.dev/zerohttp/v2"
+	zjwtauth "go.zerohttp.dev/zerohttp/v2/middleware/jwtauth"
 )
 
 func main() {
@@ -46,8 +46,7 @@ func main() {
 	}
 
 	// Create TokenStore using lestrrat-go/jwx with Redis storage. Redis
-	// implements storage.Locker, so NewAtomicTokenStore makes refresh token
-	// rotation single-use.
+	// implements storage.Claimer, so refresh token consumption is atomic.
 	redisStorage := redisstorage.New(redisClient, redisstorage.Config{
 		KeyPrefix: "myapp:",
 	})
@@ -57,7 +56,10 @@ func main() {
 		Algorithm: jwa.HS256(),
 		Storage:   redisStorage,
 	}
-	tokenStore := jwxjwtauth.NewAtomicTokenStore(cfg)
+	tokenStore, err := jwxjwtauth.NewTokenStore(cfg)
+	if err != nil {
+		log.Fatalf("failed to create token store: %s", err)
+	}
 
 	jwtCfg := zjwtauth.Config{
 		Store:           tokenStore,
@@ -81,7 +83,7 @@ func main() {
 
 	app.GET("/api/profile", zh.HandlerFunc(profileHandler))
 
-	log.Fatal(app.Start())
+	log.Fatal(app.Start(context.Background()))
 }
 
 func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
@@ -91,13 +93,13 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 			Password string `json:"password"`
 		}
 
-		if err := zh.B.JSON(r.Body, &req); err != nil {
-			return zh.R.JSON(w, http.StatusBadRequest, zh.M{"error": "invalid request"})
+		if err := zh.Bind.JSON(r.Body, &req); err != nil {
+			return zh.Render.JSON(w, http.StatusBadRequest, zh.M{"error": "invalid request"})
 		}
 
 		// Demo credentials
 		if req.Username != "alice" || req.Password != "secret" {
-			return zh.R.JSON(w, http.StatusUnauthorized, zh.M{"error": "invalid credentials"})
+			return zh.Render.JSON(w, http.StatusUnauthorized, zh.M{"error": "invalid credentials"})
 		}
 
 		// Generate a session ID that links access and refresh tokens
@@ -111,15 +113,15 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 
 		accessToken, err := zjwtauth.GenerateAccessToken(r, claims, cfg)
 		if err != nil {
-			return zh.R.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
+			return zh.Render.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
 		}
 
 		refreshToken, err := zjwtauth.GenerateRefreshToken(r, claims, cfg)
 		if err != nil {
-			return zh.R.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
+			return zh.Render.JSON(w, http.StatusInternalServerError, zh.M{"error": "failed to generate token"})
 		}
 
-		return zh.R.JSON(w, http.StatusOK, zh.M{
+		return zh.Render.JSON(w, http.StatusOK, zh.M{
 			"access_token":  accessToken,
 			"refresh_token": refreshToken,
 			"token_type":    "Bearer",
@@ -131,7 +133,7 @@ func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {
 func profileHandler(w http.ResponseWriter, r *http.Request) error {
 	jwtClaims := zjwtauth.GetClaims(r)
 
-	return zh.R.JSON(w, http.StatusOK, zh.M{
+	return zh.Render.JSON(w, http.StatusOK, zh.M{
 		"subject": jwtClaims.Subject(),
 		"scopes":  jwtClaims.Scopes(),
 		"message": "Hello from lestrrat-go/jwx v3 JWT auth",

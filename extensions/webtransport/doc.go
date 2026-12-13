@@ -7,11 +7,12 @@
 //   - WebTransport server support
 //   - Bidirectional streams
 //   - Datagram support
+//   - Same-origin checks by default
 //   - Compatible with zerohttp's server structure
 //
 // Installation:
 //
-//	go get github.com/alexferl/zerohttp-contrib/extensions/webtransport
+//	go get go.zerohttp.dev/contrib/extensions/webtransport/v2
 //
 // See https://github.com/quic-go/webtransport-go for more information.
 package webtransport

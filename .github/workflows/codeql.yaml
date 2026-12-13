@@ -17,6 +17,7 @@ jobs:
     name: analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       security-events: write
       packages: read
       actions: read
@@ -38,16 +39,16 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: manual
+          config: |
+            paths-ignore:
+              - .zerohttp/**
 
-      # go.work replaces zerohttp with a sibling checkout that does not exist in
-      # CI, so remove it and build each module individually.
-      - name: Remove go.work to avoid replace conflicts
-        run: rm go.work go.work.sum 2>/dev/null || true
+      - name: Set up workspace
+        uses: ./.github/actions/setup-workspace
 
       - name: Build all modules
         run: |
-          go build ./...
-          for m in $(find . -mindepth 2 -name go.mod -print0 | xargs -0 -n1 dirname); do
+          for m in $(find . -mindepth 2 -name go.mod -not -path './.zerohttp/*' -print0 | xargs -0 -n1 dirname); do
             echo "==> $m"
             (cd "$m" && go build ./...)
           done
