@@ -1,6 +1,7 @@
 # zerohttp contrib
 
 [![test](https://github.com/zerohttp-dev/contrib/actions/workflows/test.yaml/badge.svg)](https://github.com/zerohttp-dev/contrib/actions/workflows/test.yaml)
+[![Coverage Status](https://coveralls.io/repos/github/zerohttp-dev/contrib/badge.svg?branch=master)](https://coveralls.io/github/zerohttp-dev/contrib?branch=master)
 
 Optional extensions and middleware adapters for [zerohttp](https://github.com/zerohttp-dev/zerohttp). Each leaf is a standalone Go module, so you import only what you need.
 
