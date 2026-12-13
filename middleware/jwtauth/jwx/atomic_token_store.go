@@ -10,13 +10,13 @@ import (
 )
 
 const (
-	consumeLockTTL       = 10 * time.Second
-	consumeUnlockTimeout = 2 * time.Second
+	consumeLockTTL       = jwtauth.ConsumeLockTTL
+	consumeUnlockTimeout = jwtauth.ConsumeUnlockTimeout
 )
 
 // consumeTimeout is a variable so tests can exercise lock expiry during an
 // operation.
-var consumeTimeout = 5 * time.Second
+var consumeTimeout = jwtauth.ConsumeTimeout
 
 // AtomicTokenStore extends TokenStore with atomic refresh token consumption.
 // It implements the zerohttp jwtauth.ConsumingStore interface.
@@ -59,9 +59,12 @@ func NewAtomicTokenStore(cfg Config) *AtomicTokenStore {
 // Consume atomically checks and revokes the presented token, and reports
 // whether this caller performed the revocation.
 //
-// When claims carry a sid, the session marker is authoritative and a
-// best-effort token marker is also written. Otherwise the token key is used.
-// Claims without a usable key or expiration return
+// Consume revokes only the token identified by the claims, matching the core
+// jwtauth.ConsumingStore contract. A revoked session (for example after
+// logout) makes Consume return false, but other tokens in the same session
+// remain valid. Use Revoke to revoke a whole session.
+//
+// Claims without a usable token key or expiration return
 // jwtauth.ErrTokenNotConsumable. If another caller holds the consume lock,
 // Consume returns jwtauth.ErrConsumeInProgress so the handler can answer with
 // a retryable status instead of reporting the token as revoked.
@@ -74,7 +77,7 @@ func (s *AtomicTokenStore) Consume(ctx context.Context, claims map[string]any) (
 	sid, _ := claims["sid"].(string)
 	exp, hasExp := claimExpiration(claims)
 
-	if !hasExp || (key == "" && sid == "") {
+	if !hasExp || key == "" {
 		return false, jwtauth.ErrTokenNotConsumable
 	}
 
@@ -109,6 +112,8 @@ func (s *AtomicTokenStore) Consume(ctx context.Context, claims map[string]any) (
 		_ = s.locker.Unlock(unlockCtx, lockKey, lockToken)
 	}()
 
+	// A session revocation is authoritative: a token in a logged-out session
+	// cannot be consumed, even though Consume does not revoke the session.
 	if sid != "" {
 		revoked, err := s.adapter.IsSessionRevoked(opCtx, sid)
 		if err != nil {
@@ -119,31 +124,21 @@ func (s *AtomicTokenStore) Consume(ctx context.Context, claims map[string]any) (
 		}
 	}
 
-	if key != "" {
-		revoked, err := s.adapter.IsTokenRevoked(opCtx, key)
-		if err != nil {
-			return false, fmt.Errorf("failed to check token revocation: %w", err)
-		}
-		if revoked {
-			return false, nil
-		}
+	if err := opCtx.Err(); err != nil {
+		return false, fmt.Errorf("consume operation expired: %w", err)
 	}
-
-	// IsRevoked checks the session first, so the session marker is
-	// authoritative for sid-bearing claims. The token marker covers tokens
-	// that share the key but not the sid, so a failure only narrows that
-	// extra coverage.
-	if sid != "" {
-		if err := s.adapter.RevokeSession(opCtx, sid, ttl); err != nil {
-			return false, fmt.Errorf("failed to revoke session: %w", err)
-		}
-		if key != "" {
-			_ = s.adapter.RevokeToken(opCtx, key, ttl)
-		}
-	} else if key != "" {
-		if err := s.adapter.RevokeToken(opCtx, key, ttl); err != nil {
-			return false, fmt.Errorf("failed to revoke token: %w", err)
-		}
+	revoked, err := s.adapter.IsTokenRevoked(opCtx, key)
+	if err != nil {
+		return false, fmt.Errorf("failed to check token revocation: %w", err)
+	}
+	if revoked {
+		return false, nil
+	}
+	if err := opCtx.Err(); err != nil {
+		return false, fmt.Errorf("consume operation expired: %w", err)
+	}
+	if err := s.adapter.RevokeToken(opCtx, key, ttl); err != nil {
+		return false, fmt.Errorf("failed to revoke token: %w", err)
 	}
 
 	return true, nil

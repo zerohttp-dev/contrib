@@ -148,7 +148,7 @@ func TestTokenStore_Generate(t *testing.T) {
 	t.Run("generate with various claim types", func(t *testing.T) {
 		claims := map[string]any{
 			"sub": "user123",
-			"aud": []string{"audience1", "audience2"},
+			"aud": []string{"test-audience", "audience2"},
 			"iat": time.Now().Unix(),
 			"nbf": time.Now().Unix(),
 			"jti": "token-id-123",
@@ -168,7 +168,7 @@ func TestTokenStore_Generate(t *testing.T) {
 	t.Run("generate with aud as []interface{}", func(t *testing.T) {
 		claims := map[string]any{
 			"sub": "user123",
-			"aud": []interface{}{"audience1", "audience2"},
+			"aud": []any{"audience1", "audience2"},
 		}
 
 		token, err := tokenStore.Generate(ctx, claims, jwtauth.AccessToken, 15*time.Minute)
@@ -382,7 +382,7 @@ func TestTokenStore_Validate(t *testing.T) {
 
 		claims := map[string]any{
 			"sub": "user123",
-			"aud": []interface{}{"expected-audience"},
+			"aud": []any{"expected-audience"},
 		}
 
 		token, err := tokenStoreWithAudience.Generate(ctx, claims, jwtauth.AccessToken, 15*time.Minute)
@@ -642,7 +642,7 @@ func TestTokenStore_KeyRotation(t *testing.T) {
 
 		_, err = tokenStore.Validate(ctx, string(signed))
 		zhtest.AssertError(t, err)
-		zhtest.AssertErrorIs(t, err, errKeyNotFound)
+		zhtest.AssertErrorIs(t, err, ErrKeyNotFound)
 	})
 }
 
@@ -659,7 +659,7 @@ func TestTokenStore_KeySelector(t *testing.T) {
 		KeySet:    keySet,
 		Algorithm: jwa.HS256(),
 		Storage:   createTestStorage(),
-		KeySelector: func(_ jwk.Set, _ string) (jwk.Key, error) {
+		KeySelector: func(_ jwk.Set, _ string, _ map[string]any) (jwk.Key, error) {
 			calls++
 			return key2, nil
 		},
@@ -722,7 +722,7 @@ func TestTokenStore_ValidateTimes(t *testing.T) {
 	t.Run("expired token rejected by default", func(t *testing.T) {
 		token := sign(t, time.Now().Add(-time.Hour), time.Time{})
 		_, err := newStore(false, false).Validate(ctx, token)
-		zhtest.AssertErrorIs(t, err, errTokenExpired)
+		zhtest.AssertErrorIs(t, err, ErrTokenExpired)
 	})
 
 	t.Run("expired token rejected with the documented literal config", func(t *testing.T) {
@@ -733,7 +733,7 @@ func TestTokenStore_ValidateTimes(t *testing.T) {
 			Storage:   createTestStorage(),
 		})
 		_, err := store.Validate(ctx, token)
-		zhtest.AssertErrorIs(t, err, errTokenExpired)
+		zhtest.AssertErrorIs(t, err, ErrTokenExpired)
 	})
 
 	t.Run("expired token accepted when expiration validation is disabled", func(t *testing.T) {
@@ -745,7 +745,7 @@ func TestTokenStore_ValidateTimes(t *testing.T) {
 	t.Run("future nbf rejected by default", func(t *testing.T) {
 		token := sign(t, time.Now().Add(2*time.Hour), time.Now().Add(time.Hour))
 		_, err := newStore(false, false).Validate(ctx, token)
-		zhtest.AssertErrorIs(t, err, errTokenNotYetValid)
+		zhtest.AssertErrorIs(t, err, ErrTokenNotYetValid)
 	})
 
 	t.Run("future nbf accepted when not-before validation is disabled", func(t *testing.T) {
@@ -778,7 +778,7 @@ func TestTokenStore_ValidateRequiresExpiration(t *testing.T) {
 			Storage: createTestStorage(),
 		})
 		_, err := store.Validate(ctx, token)
-		zhtest.AssertErrorIs(t, err, errMissingExpiration)
+		zhtest.AssertErrorIs(t, err, ErrMissingExpiration)
 	})
 
 	t.Run("missing exp accepted when expiration validation is disabled", func(t *testing.T) {
@@ -823,7 +823,7 @@ func TestTokenStore_ValidateRequiredClaims(t *testing.T) {
 		zhtest.AssertNoError(t, err)
 
 		_, err = store.Validate(ctx, token)
-		zhtest.AssertErrorIs(t, err, errMissingRequiredClaim)
+		zhtest.AssertErrorIs(t, err, ErrMissingRequiredClaim)
 		zhtest.AssertContains(t, err.Error(), "iss")
 	})
 }
@@ -860,7 +860,7 @@ func TestTokenStore_GenerateExpiration(t *testing.T) {
 
 	t.Run("no exp and no ttl is rejected", func(t *testing.T) {
 		_, err := store.Generate(ctx, map[string]any{"sub": "user123"}, jwtauth.AccessToken, 0)
-		zhtest.AssertErrorIs(t, err, errMissingExpiration)
+		zhtest.AssertErrorIs(t, err, ErrMissingExpiration)
 	})
 
 	t.Run("invalid exp claim is rejected", func(t *testing.T) {

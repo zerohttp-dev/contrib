@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
 	"github.com/lestrrat-go/jwx/v3/jwt"
 
@@ -16,40 +19,48 @@ import (
 )
 
 var (
-	// errNoKeys is returned when the key set is empty.
-	errNoKeys = errors.New("key set contains no keys")
+	// ErrNoKeys is returned when the key set is empty.
+	ErrNoKeys = errors.New("key set contains no keys")
 
-	// errKeyNotFound is returned when a key cannot be found in the set.
-	errKeyNotFound = errors.New("key not found in key set")
+	// ErrKeyNotFound is returned when a key cannot be found in the set.
+	ErrKeyNotFound = errors.New("key not found in key set")
 
-	// errMissingKeySet is returned when KeySet is not provided.
-	errMissingKeySet = errors.New("key set is required")
+	// ErrKeyAlgorithmMismatch is returned when the selected key's alg does not
+	// match the configured signing algorithm.
+	ErrKeyAlgorithmMismatch = errors.New("key algorithm does not match configured algorithm")
 
-	// errMissingStorage is returned when Storage is not provided.
-	errMissingStorage = errors.New("storage is required")
+	// ErrMissingKeySet is returned when neither KeySet nor KeySetFunc is provided.
+	ErrMissingKeySet = errors.New("key set is required")
 
-	// errInvalidIssuer is returned when the issuer claim doesn't match.
-	errInvalidIssuer = errors.New("invalid issuer")
+	// ErrMissingStorage is returned when Storage is not provided.
+	ErrMissingStorage = errors.New("storage is required")
 
-	// errInvalidAudience is returned when the audience claim doesn't match.
-	errInvalidAudience = errors.New("invalid audience")
+	// ErrInvalidIssuer is returned when the issuer claim doesn't match.
+	ErrInvalidIssuer = errors.New("invalid issuer")
 
-	// errTokenExpired is returned when the token's expiration time has passed.
-	errTokenExpired = errors.New("token is expired")
+	// ErrInvalidAudience is returned when the audience claim doesn't match.
+	ErrInvalidAudience = errors.New("invalid audience")
 
-	// errMissingExpiration is returned when expiration validation is enabled
+	// ErrTokenExpired is returned when the token's expiration time has passed.
+	ErrTokenExpired = errors.New("token is expired")
+
+	// ErrMissingExpiration is returned when expiration validation is enabled
 	// and the token or generated claims have no exp claim.
-	errMissingExpiration = errors.New("token is missing exp claim")
+	ErrMissingExpiration = errors.New("token is missing exp claim")
 
-	// errMissingRequiredClaim is returned when a configured required claim is
+	// ErrMissingRequiredClaim is returned when a configured required claim is
 	// absent from the token.
-	errMissingRequiredClaim = errors.New("token is missing a required claim")
+	ErrMissingRequiredClaim = errors.New("token is missing a required claim")
 
-	// errTokenNotYetValid is returned when the token's not-before time is in the future.
-	errTokenNotYetValid = errors.New("token is not valid yet")
+	// ErrTokenNotYetValid is returned when the token's not-before time is in the future.
+	ErrTokenNotYetValid = errors.New("token is not valid yet")
 
-	// errNoSignature is returned when a JWS contains no signatures.
-	errNoSignature = errors.New("token contains no signatures")
+	// ErrTokenIssuedInFuture is returned when the token's issued-at time is in
+	// the future beyond the configured clock skew.
+	ErrTokenIssuedInFuture = errors.New("token was issued in the future")
+
+	// ErrNoSignature is returned when a JWS contains no signatures.
+	ErrNoSignature = errors.New("token contains no signatures")
 )
 
 // TokenStore implements the zerohttp jwtauth.Store interface using
@@ -94,23 +105,32 @@ type TokenStore struct {
 // NewTokenStore creates a new TokenStore with the given configuration.
 //
 // Required config fields:
-//   - KeySet: A jwk.Set containing at least one key
+//   - KeySet or KeySetFunc: at least one JWK, or a function that returns the
+//     current set
 //   - Storage: A storage.Storage implementation for token revocation
 //
 // Other fields will use sensible defaults if not provided.
 //
-// Panic if KeySet is nil or empty, or if Storage is nil.
+// Panics if neither KeySet nor KeySetFunc is set, if a static KeySet is empty,
+// if Storage is nil, or if ValidateIssuer/ValidateAudience is set without the
+// corresponding Issuer/Audience value.
 func NewTokenStore(cfg Config) *TokenStore {
-	if cfg.KeySet == nil {
-		panic(errMissingKeySet)
+	if cfg.KeySetFunc == nil {
+		if cfg.KeySet == nil {
+			panic(ErrMissingKeySet)
+		}
+		if cfg.KeySet.Len() == 0 {
+			panic(ErrNoKeys)
+		}
 	}
-
-	if cfg.KeySet.Len() == 0 {
-		panic(errNoKeys)
-	}
-
 	if cfg.Storage == nil {
-		panic(errMissingStorage)
+		panic(ErrMissingStorage)
+	}
+	if cfg.ValidateIssuer && cfg.Issuer == "" {
+		panic("jwtauth: ValidateIssuer requires Issuer")
+	}
+	if cfg.ValidateAudience && cfg.Audience == "" {
+		panic("jwtauth: ValidateAudience requires Audience")
 	}
 
 	// Apply defaults
@@ -130,11 +150,52 @@ func NewTokenStore(cfg Config) *TokenStore {
 	// fields cannot express "unset", so the Disable* fields are the opt-out.
 	cfg.ValidateExpiration = !cfg.DisableExpirationValidation
 	cfg.ValidateNotBefore = !cfg.DisableNotBeforeValidation
+	// Issuer and audience are validated whenever a value is configured. The
+	// legacy Validate* fields are kept for source compatibility.
+	cfg.ValidateIssuer = !cfg.DisableIssuerValidation && cfg.Issuer != ""
+	cfg.ValidateAudience = !cfg.DisableAudienceValidation && cfg.Audience != ""
 
 	return &TokenStore{
 		config:  cfg,
 		adapter: NewStorageAdapter(cfg.Storage),
 	}
+}
+
+// currentKeySet returns the configured static key set or the result of
+// KeySetFunc.
+func (s *TokenStore) currentKeySet(ctx context.Context) (jwk.Set, error) {
+	if s.config.KeySetFunc == nil {
+		return s.config.KeySet, nil
+	}
+	set, err := s.config.KeySetFunc(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load key set: %w", err)
+	}
+	if set == nil || set.Len() == 0 {
+		return nil, ErrNoKeys
+	}
+	return set, nil
+}
+
+// selectKey chooses a key and verifies that its own alg, when present, matches
+// the configured signing algorithm.
+func (s *TokenStore) selectKey(ctx context.Context, kid string, claims map[string]any) (jwk.Key, error) {
+	keySet, err := s.currentKeySet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key, err := s.config.KeySelector(keySet, kid, claims)
+	if err != nil {
+		return nil, err
+	}
+	if alg, ok := key.Algorithm(); ok && alg.String() != "" && alg.String() != s.config.Algorithm.String() {
+		keyID, _ := key.KeyID()
+		return nil, fmt.Errorf(
+			"%w: key %q uses %s, configured %s",
+			ErrKeyAlgorithmMismatch, keyID, alg, s.config.Algorithm,
+		)
+	}
+	return key, nil
 }
 
 // Validate parses and validates a JWT token, returning the claims as map[string]any.
@@ -150,7 +211,7 @@ func NewTokenStore(cfg Config) *TokenStore {
 //
 // The returned claims are normalized to map[string]any for maximum compatibility
 // with the zerohttp middleware.
-func (s *TokenStore) Validate(_ context.Context, tokenString string) (jwtauth.JWTClaims, error) {
+func (s *TokenStore) Validate(ctx context.Context, tokenString string) (jwtauth.JWTClaims, error) {
 	// Read the kid from the JWS header first so KeySelector can choose the
 	// right key (e.g. during key rotation) before the signature is verified.
 	kid, err := keyIDFromToken(tokenString)
@@ -158,7 +219,7 @@ func (s *TokenStore) Validate(_ context.Context, tokenString string) (jwtauth.JW
 		return nil, fmt.Errorf("failed to parse token header: %w", err)
 	}
 
-	jwkKey, err := s.config.KeySelector(s.config.KeySet, kid)
+	jwkKey, err := s.selectKey(ctx, kid, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -180,27 +241,21 @@ func (s *TokenStore) Validate(_ context.Context, tokenString string) (jwtauth.JW
 	}
 
 	// Validate issuer if configured
-	if s.config.ValidateIssuer && s.config.Issuer != "" {
+	if s.config.ValidateIssuer {
 		if iss, ok := token.Issuer(); !ok || iss != s.config.Issuer {
-			return nil, errInvalidIssuer
+			return nil, ErrInvalidIssuer
 		}
 	}
 
 	// Validate audience if configured
-	if s.config.ValidateAudience && s.config.Audience != "" {
+	if s.config.ValidateAudience {
 		aud, ok := token.Audience()
 		if !ok {
-			return nil, errInvalidAudience
+			return nil, ErrInvalidAudience
 		}
-		found := false
-		for _, a := range aud {
-			if a == s.config.Audience {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(aud, s.config.Audience)
 		if !found {
-			return nil, errInvalidAudience
+			return nil, ErrInvalidAudience
 		}
 	}
 
@@ -208,7 +263,7 @@ func (s *TokenStore) Validate(_ context.Context, tokenString string) (jwtauth.JW
 	claims := tokenToMap(token)
 	for _, required := range s.config.RequiredClaims {
 		if _, ok := claims[required]; !ok {
-			return nil, fmt.Errorf("%w: %s", errMissingRequiredClaim, required)
+			return nil, fmt.Errorf("%w: %s", ErrMissingRequiredClaim, required)
 		}
 	}
 	return claims, nil
@@ -226,7 +281,7 @@ func (s *TokenStore) Validate(_ context.Context, tokenString string) (jwtauth.JW
 //
 // The claims parameter can be map[string]any, jwtauth.HS256Claims, or another
 // string-keyed map such as a custom claims type.
-func (s *TokenStore) Generate(_ context.Context, claims jwtauth.JWTClaims, tokenType jwtauth.TokenType, ttl time.Duration) (string, error) {
+func (s *TokenStore) Generate(ctx context.Context, claims jwtauth.JWTClaims, tokenType jwtauth.TokenType, ttl time.Duration) (string, error) {
 	builder := jwt.NewBuilder()
 
 	// Extract map claims and add to builder
@@ -237,50 +292,41 @@ func (s *TokenStore) Generate(_ context.Context, claims jwtauth.JWTClaims, token
 
 	hasExpiration := false
 
-	// Set standard claims from the map
+	// Set standard claims from the map. Unexpected types are rejected instead
+	// of being dropped, which would silently suppress the configured fallbacks
+	// below.
 	for k, v := range claimMap {
 		switch k {
 		case "sub":
-			if s, ok := v.(string); ok {
-				builder.Subject(s)
+			sub, ok := v.(string)
+			if !ok {
+				return "", fmt.Errorf("invalid sub claim: %T", v)
 			}
+			builder.Subject(sub)
 		case "iss":
-			if s, ok := v.(string); ok {
-				builder.Issuer(s)
+			iss, ok := v.(string)
+			if !ok {
+				return "", fmt.Errorf("invalid iss claim: %T", v)
 			}
+			builder.Issuer(iss)
 		case "aud":
-			switch aud := v.(type) {
-			case string:
-				builder.Audience([]string{aud})
-			case []string:
-				builder.Audience(aud)
-			case []interface{}:
-				audiences := make([]string, 0, len(aud))
-				for _, a := range aud {
-					if s, ok := a.(string); ok {
-						audiences = append(audiences, s)
-					}
-				}
-				builder.Audience(audiences)
+			audiences, err := claimAudience(v)
+			if err != nil {
+				return "", err
 			}
+			builder.Audience(audiences)
 		case "iat":
-			switch t := v.(type) {
-			case int64:
-				builder.IssuedAt(time.Unix(t, 0))
-			case float64:
-				builder.IssuedAt(time.Unix(int64(t), 0))
-			case time.Time:
-				builder.IssuedAt(t)
+			iat, ok := timeFromClaim(v)
+			if !ok {
+				return "", fmt.Errorf("invalid iat claim: %T", v)
 			}
+			builder.IssuedAt(iat)
 		case "nbf":
-			switch t := v.(type) {
-			case int64:
-				builder.NotBefore(time.Unix(t, 0))
-			case float64:
-				builder.NotBefore(time.Unix(int64(t), 0))
-			case time.Time:
-				builder.NotBefore(t)
+			nbf, ok := timeFromClaim(v)
+			if !ok {
+				return "", fmt.Errorf("invalid nbf claim: %T", v)
 			}
+			builder.NotBefore(nbf)
 		case "exp":
 			exp, ok := timeFromClaim(v)
 			if !ok {
@@ -289,9 +335,11 @@ func (s *TokenStore) Generate(_ context.Context, claims jwtauth.JWTClaims, token
 			builder.Expiration(exp)
 			hasExpiration = true
 		case "jti":
-			if s, ok := v.(string); ok {
-				builder.JwtID(s)
+			jti, ok := v.(string)
+			if !ok {
+				return "", fmt.Errorf("invalid jti claim: %T", v)
 			}
+			builder.JwtID(jti)
 		default:
 			builder.Claim(k, v)
 		}
@@ -317,7 +365,7 @@ func (s *TokenStore) Generate(_ context.Context, claims jwtauth.JWTClaims, token
 		hasExpiration = true
 	}
 	if !hasExpiration {
-		return "", errMissingExpiration
+		return "", ErrMissingExpiration
 	}
 
 	// Set issued at if not already set
@@ -336,8 +384,9 @@ func (s *TokenStore) Generate(_ context.Context, claims jwtauth.JWTClaims, token
 		return "", fmt.Errorf("failed to build token: %w", err)
 	}
 
-	// Get the signing key. There is no token yet, so kid is empty.
-	jwkKey, err := s.config.KeySelector(s.config.KeySet, "")
+	// Get the signing key. There is no token yet, so kid is empty; claims are
+	// available so a selector can choose a per-tenant signing key.
+	jwkKey, err := s.selectKey(ctx, "", claimMap)
 	if err != nil {
 		return "", err
 	}
@@ -422,11 +471,11 @@ func (s *TokenStore) IsRevoked(ctx context.Context, claims map[string]any) (bool
 	return false, nil
 }
 
-// Close closes the token store and releases resources.
-// This method implements the jwtauth.Store interface for zerohttp.
-// It closes the underlying storage.
+// Close releases resources associated with the token store. The storage
+// backend is owned by the caller and is not closed, so a store can share it
+// with other middleware.
 func (s *TokenStore) Close() error {
-	return s.adapter.Close()
+	return nil
 }
 
 // keyIDFromToken returns the "kid" from the first signature of a JWS, or an
@@ -439,7 +488,7 @@ func keyIDFromToken(tokenString string) (string, error) {
 
 	sigs := msg.Signatures()
 	if len(sigs) == 0 {
-		return "", errNoSignature
+		return "", ErrNoSignature
 	}
 
 	kid, _ := sigs[0].ProtectedHeaders().KeyID()
@@ -450,24 +499,53 @@ func keyIDFromToken(tokenString string) (string, error) {
 // in the config. Each check is applied independently.
 func (s *TokenStore) validateTimes(token jwt.Token) error {
 	now := time.Now()
+	skew := max(s.config.ClockSkew, 0)
 
 	if s.config.ValidateExpiration {
 		exp, ok := token.Expiration()
 		if !ok {
-			return errMissingExpiration
+			return ErrMissingExpiration
 		}
-		if now.After(exp) {
-			return errTokenExpired
+		// A token is not accepted at or after exp; ClockSkew extends that
+		// instant by the allowed tolerance.
+		if !now.Before(exp.Add(skew)) {
+			return ErrTokenExpired
 		}
 	}
 
 	if s.config.ValidateNotBefore {
-		if nbf, ok := token.NotBefore(); ok && now.Before(nbf) {
-			return errTokenNotYetValid
+		if nbf, ok := token.NotBefore(); ok && now.Add(skew).Before(nbf) {
+			return ErrTokenNotYetValid
 		}
 	}
 
+	if iat, ok := token.IssuedAt(); ok && now.Add(skew).Before(iat) {
+		return ErrTokenIssuedInFuture
+	}
+
 	return nil
+}
+
+// claimAudience converts an aud claim to a list of audiences.
+func claimAudience(value any) ([]string, error) {
+	switch aud := value.(type) {
+	case string:
+		return []string{aud}, nil
+	case []string:
+		return aud, nil
+	case []any:
+		audiences := make([]string, len(aud))
+		for i, a := range aud {
+			s, ok := a.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid aud claim element: %T", a)
+			}
+			audiences[i] = s
+		}
+		return audiences, nil
+	default:
+		return nil, fmt.Errorf("invalid aud claim: %T", value)
+	}
 }
 
 // timeFromClaim converts a claim value to a time.Time.
@@ -613,8 +691,6 @@ func normalizeClaims(claims jwtauth.JWTClaims) (map[string]any, error) {
 // caller's map.
 func copyClaims(claims map[string]any) map[string]any {
 	out := make(map[string]any, len(claims))
-	for key, value := range claims {
-		out[key] = value
-	}
+	maps.Copy(out, claims)
 	return out
 }

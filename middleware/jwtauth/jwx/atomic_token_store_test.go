@@ -175,11 +175,9 @@ func TestAtomicTokenStore_Consume(t *testing.T) {
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertTrue(t, revoked)
 
-	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] != nil)
 	zhtest.AssertTrue(t, backend.data["jwt:token:user123:token-id"] != nil)
-	sessionTTL := backend.ttls["jwt:session:session-id"]
+	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] == nil)
 	tokenTTL := backend.ttls["jwt:token:user123:token-id"]
-	zhtest.AssertTrue(t, sessionTTL > 59*time.Minute && sessionTTL <= time.Hour)
 	zhtest.AssertTrue(t, tokenTTL > 59*time.Minute && tokenTTL <= time.Hour)
 	assertNoLocks(t, backend)
 }
@@ -274,9 +272,11 @@ func TestAtomicTokenStore_ConsumeSharedSessionSequential(t *testing.T) {
 	zhtest.AssertNoError(t, err)
 	zhtest.AssertTrue(t, consumed)
 
+	// Consume revokes only the presented token, so another token in the same
+	// session remains consumable.
 	consumed, err = store.Consume(context.Background(), second)
 	zhtest.AssertNoError(t, err)
-	zhtest.AssertFalse(t, consumed)
+	zhtest.AssertTrue(t, consumed)
 }
 
 func TestAtomicTokenStore_ConsumeSharedSessionConcurrent(t *testing.T) {
@@ -298,24 +298,38 @@ func TestAtomicTokenStore_ConsumeSharedSessionConcurrent(t *testing.T) {
 	for _, c := range claims {
 		wg.Go(func() {
 			<-start
-			consumed, err := store.Consume(context.Background(), c)
-			if err != nil && !errors.Is(err, jwtauth.ErrConsumeInProgress) {
-				t.Errorf("Consume: %v", err)
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				consumed, err := store.Consume(context.Background(), c)
+				if errors.Is(err, jwtauth.ErrConsumeInProgress) {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				if err != nil {
+					t.Errorf("Consume: %v", err)
+					results <- false
+					return
+				}
+				results <- consumed
+				return
 			}
-			results <- consumed
+			t.Errorf("Consume did not finish before the deadline")
+			results <- false
 		})
 	}
 	close(start)
 	wg.Wait()
 	close(results)
 
+	// Tokens in one session share the consume lock but each token is revoked
+	// independently, so both callers eventually consume their own token.
 	winners := 0
 	for consumed := range results {
 		if consumed {
 			winners++
 		}
 	}
-	zhtest.AssertEqual(t, 1, winners)
+	zhtest.AssertEqual(t, len(claims), winners)
 	assertNoLocks(t, backend)
 }
 
@@ -334,9 +348,9 @@ func TestAtomicTokenStore_ConsumeTokenMarkerFailure(t *testing.T) {
 	}
 
 	consumed, err := store.Consume(context.Background(), claims)
-	zhtest.AssertNoError(t, err)
-	zhtest.AssertTrue(t, consumed)
-	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] != nil)
+	zhtest.AssertErrorContains(t, err, "failed to revoke token")
+	zhtest.AssertFalse(t, consumed)
+	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] == nil)
 	zhtest.AssertTrue(t, backend.data["jwt:token:user123:token-id"] == nil)
 	assertNoLocks(t, backend)
 }
@@ -389,7 +403,7 @@ func TestAtomicTokenStore_ConsumeIncompleteClaims(t *testing.T) {
 	})
 }
 
-func TestAtomicTokenStore_ConsumeSessionOnly(t *testing.T) {
+func TestAtomicTokenStore_ConsumeWithoutTokenKey(t *testing.T) {
 	backend := newAtomicTestStorage()
 	store := NewAtomicTokenStore(Config{
 		KeySet:       createTestKeySet(t),
@@ -403,12 +417,12 @@ func TestAtomicTokenStore_ConsumeSessionOnly(t *testing.T) {
 		"exp": float64(exp.Unix()),
 	}
 
+	// Consume revokes the token identified by the claims, so a missing token
+	// key cannot be replaced by revoking the whole session.
 	consumed, err := store.Consume(context.Background(), claims)
-	zhtest.AssertNoError(t, err)
-	zhtest.AssertTrue(t, consumed)
-	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] != nil)
-	ttl := backend.ttls["jwt:session:session-id"]
-	zhtest.AssertTrue(t, ttl > 59*time.Minute && ttl <= time.Hour)
+	zhtest.AssertFalse(t, consumed)
+	zhtest.AssertTrue(t, errors.Is(err, jwtauth.ErrTokenNotConsumable))
+	zhtest.AssertTrue(t, backend.data["jwt:session:session-id"] == nil)
 	assertNoLocks(t, backend)
 }
 
@@ -617,21 +631,6 @@ func TestAtomicTokenStore_ConsumeErrors(t *testing.T) {
 		consumed, err := store.Consume(context.Background(), noSession)
 		zhtest.AssertFalse(t, consumed)
 		zhtest.AssertErrorContains(t, err, "failed to revoke token")
-		assertNoLocks(t, backend)
-	})
-
-	t.Run("session revoke error", func(t *testing.T) {
-		backend := newAtomicTestStorage()
-		backend.setErr = errors.New("write unavailable")
-		store := NewAtomicTokenStore(Config{
-			KeySet:       createTestKeySet(t),
-			Storage:      backend,
-			TokenKeyFunc: func(map[string]any) string { return "" },
-		})
-
-		consumed, err := store.Consume(context.Background(), claims)
-		zhtest.AssertFalse(t, consumed)
-		zhtest.AssertErrorContains(t, err, "failed to revoke session")
 		assertNoLocks(t, backend)
 	})
 }

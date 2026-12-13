@@ -99,7 +99,9 @@ func (a *StorageAdapter) IsSessionRevoked(ctx context.Context, sid string) (bool
 	return found, nil
 }
 
-// Close closes the underlying storage.
+// Close releases resources associated with the adapter. The storage backend is
+// owned by the caller and is not closed, so the adapter can share it with other
+// middleware.
 func (a *StorageAdapter) Close() error {
-	return a.storage.Close()
+	return nil
 }
