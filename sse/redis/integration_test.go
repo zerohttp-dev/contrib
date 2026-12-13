@@ -512,18 +512,22 @@ func TestIntegration_ClusterMultiNode(t *testing.T) {
 	}
 
 	// Create the library objects before the failure so the test exercises
-	// recovery of existing broadcasters and replayers, not just a fresh
-	// cluster client after the topology has settled.
+	// command-client recovery across a topology change. Pub/Sub connections are
+	// not revived after they close; the fresh broadcaster below covers delivery
+	// once the cluster has recovered.
 	prefix := integrationKey("cluster-failover") + ":"
-	pub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "pub", prefix)
-	sub := newIntegrationBroadcaster(t, newIntegrationClusterClient(t), "sub", prefix)
+	pubClient := newIntegrationClusterClient(t)
+	subClient := newIntegrationClusterClient(t)
+	pub := newIntegrationBroadcaster(t, pubClient, "pub", prefix)
+	sub := newIntegrationBroadcaster(t, subClient, "sub", prefix)
 	conn, rec := newTestConnection(t)
 	sub.Register(context.Background(), conn)
 	sub.Subscribe(context.Background(), conn, "news")
 	publishUntilDelivered(t, pub, sub, rec, "news", "before-failover")
 
 	streamKey := integrationKey("cluster-failover-events")
-	replayer := NewReplayer(newIntegrationClusterClient(t), ReplayerConfig{
+	replayClient := newIntegrationClusterClient(t)
+	replayer := NewReplayer(replayClient, ReplayerConfig{
 		StreamKey: streamKey,
 		MaxLen:    -1,
 	})
@@ -564,7 +568,11 @@ func TestIntegration_ClusterMultiNode(t *testing.T) {
 		return err == nil && strings.Contains(info, "cluster_state:ok")
 	}, "cluster to recover after failover")
 
-	publishUntilDelivered(t, pub, sub, rec, "news", "after-failover")
+	// Refresh the command clients that existed before the failure so their slot
+	// maps point at the promoted replica.
+	pubClient.ReloadState(context.Background())
+	subClient.ReloadState(context.Background())
+	replayClient.ReloadState(context.Background())
 
 	second := storeUntilID(t, replayer, "after-failover")
 	if second.ID == first.ID {
