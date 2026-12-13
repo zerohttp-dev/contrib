@@ -4,8 +4,9 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"time"
 
-	oteltracer "go.zerohttp.dev/contrib/middleware/tracer/otel/v2"
+	otlpsetup "go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2"
 	zh "go.zerohttp.dev/zerohttp/v2"
 	ztracer "go.zerohttp.dev/zerohttp/v2/middleware/tracer"
 )
@@ -13,12 +14,20 @@ import (
 func main() {
 	ctx := context.Background()
 
-	// Setup tracer with default OTLP HTTP exporter
-	tracerImpl, shutdown, err := oteltracer.NewHTTPDefault(ctx, "zerohttp-example", "localhost:4318", true)
+	// Setup tracer with an OTLP HTTP exporter.
+	tracerImpl, shutdown, err := otlpsetup.NewHTTP(ctx, otlpsetup.Config{
+		ServiceName: "zerohttp-example",
+		Endpoint:    "localhost:4318",
+		Insecure:    true,
+	})
 	if err != nil {
 		log.Fatalf("Failed to create tracer: %v", err)
 	}
-	defer shutdown()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(shutdownCtx)
+	}()
 
 	app := zh.New(zh.Config{Tracer: ztracer.Config{TracerField: tracerImpl}})
 

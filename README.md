@@ -38,7 +38,8 @@ go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
 | `middleware/idempotency/redis` | Redis store for idempotency | [examples/middleware/idempotency](examples/middleware/idempotency) |
 | `middleware/jwtauth/jwx` | JWT support via [lestrrat-go/jwx](https://github.com/lestrrat-go/jwx) | [examples/middleware/jwtauth](examples/middleware/jwtauth) |
 | `middleware/ratelimit/redis` | Redis store for distributed limits | [examples/middleware/ratelimit](examples/middleware/ratelimit) |
-| `middleware/tracer/otel` | OpenTelemetry tracer adapter | [examples/middleware/tracer](examples/middleware/tracer) |
+| `middleware/tracer/otel` | OpenTelemetry tracer adapter, API only | [examples/middleware/tracer](examples/middleware/tracer) |
+| `middleware/tracer/otel/otlp` | OTLP HTTP and gRPC setup helpers | [examples/middleware/tracer](examples/middleware/tracer) |
 
 ## SSE
 

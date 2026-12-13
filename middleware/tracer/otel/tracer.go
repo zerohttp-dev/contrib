@@ -2,19 +2,16 @@ package tracer
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	"go.opentelemetry.io/otel/sdk/resource"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	otelTrace "go.opentelemetry.io/otel/trace"
 	"go.zerohttp.dev/zerohttp/v2/trace"
 )
+
+// ErrNilTracer is returned by New when tracer is nil.
+var ErrNilTracer = errors.New("tracer: nil OpenTelemetry tracer")
 
 // Tracer wraps OpenTelemetry tracer for zerohttp.
 type Tracer struct {
@@ -22,74 +19,12 @@ type Tracer struct {
 }
 
 // New creates a new Tracer wrapping the provided OpenTelemetry tracer.
-func New(tracer otelTrace.Tracer) *Tracer {
-	return &Tracer{tracer: tracer}
-}
-
-// NewHTTPDefault creates a new Tracer with default OTLP HTTP exporter setup.
-// It configures a tracer provider with the given service name and endpoint.
-// Returns the tracer, a shutdown function to flush and close the provider, and any error.
-func NewHTTPDefault(ctx context.Context, serviceName, endpoint string, insecure bool) (*Tracer, func(), error) {
-	opts := []otlptracehttp.Option{
-		otlptracehttp.WithEndpoint(endpoint),
+// It returns ErrNilTracer when tracer is nil.
+func New(tracer otelTrace.Tracer) (*Tracer, error) {
+	if tracer == nil {
+		return nil, ErrNilTracer
 	}
-	if insecure {
-		opts = append(opts, otlptracehttp.WithInsecure())
-	}
-	exporter, err := otlptracehttp.New(ctx, opts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create trace exporter: %w", err)
-	}
-
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceNameKey.String(serviceName),
-		)),
-	)
-
-	otel.SetTracerProvider(provider)
-
-	tracer := provider.Tracer("zerohttp")
-	shutdown := func() {
-		_ = provider.Shutdown(ctx)
-	}
-
-	return New(tracer), shutdown, nil
-}
-
-// NewGRPCDefault creates a new Tracer with default OTLP gRPC exporter setup.
-// It configures a tracer provider with the given service name and endpoint.
-// Returns the tracer, a shutdown function to flush and close the provider, and any error.
-func NewGRPCDefault(ctx context.Context, serviceName, endpoint string, insecure bool) (*Tracer, func(), error) {
-	opts := []otlptracegrpc.Option{
-		otlptracegrpc.WithEndpoint(endpoint),
-	}
-	if insecure {
-		opts = append(opts, otlptracegrpc.WithInsecure())
-	}
-	exporter, err := otlptracegrpc.New(ctx, opts...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create trace exporter: %w", err)
-	}
-
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceNameKey.String(serviceName),
-		)),
-	)
-
-	otel.SetTracerProvider(provider)
-
-	tracer := provider.Tracer("zerohttp")
-	shutdown := func() {
-		_ = provider.Shutdown(ctx)
-	}
-
-	return New(tracer), shutdown, nil
+	return &Tracer{tracer: tracer}, nil
 }
 
 // Start creates a new span and returns the updated context.
