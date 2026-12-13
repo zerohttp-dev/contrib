@@ -1,69 +1,53 @@
-package compress
+package zstd
 
 import (
 	"io"
 
 	"github.com/klauspost/compress/zstd"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
 	"go.zerohttp.dev/zerohttp/v2/middleware/compress"
+)
+
+// Zstd levels range from 1 (fastest) to 22 (best compression), matching the
+// zstd command-line levels. EncoderLevelFromZstd maps each level to the
+// closest encoder preset.
+const (
+	minLevel = 1
+	maxLevel = 22
 )
 
 // Encoder implements the core compression middleware's Encoder interface for
 // Zstd. Zstd provides excellent compression ratios with very fast
 // decompression.
-type Encoder struct {
-	level zstd.EncoderLevel
-}
+type Encoder struct{}
 
-// Encode wraps the provided io.Writer with Zstd compression.
-// Uses the encoder's configured level.
-func (e Encoder) Encode(w io.Writer, _ int) io.Writer {
-	encoder, err := zstd.NewWriter(w, zstd.WithEncoderLevel(e.level))
+// Encode wraps w with Zstd compression at level. It returns nil when level is
+// outside 1-22 or the encoder cannot be created, so the middleware panics at
+// construction instead of silently using another level.
+func (Encoder) Encode(w io.Writer, level int) io.Writer {
+	if level < minLevel || level > maxLevel {
+		return nil
+	}
+	encoder, err := zstd.NewWriter(w, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(level)))
 	if err != nil {
-		// Fall back to default on error
-		encoder, _ = zstd.NewWriter(w)
+		return nil
 	}
 	return encoder
 }
 
 // Encoding returns the Content-Encoding header value for Zstd.
-func (e Encoder) Encoding() string {
-	return "zstd"
+func (Encoder) Encoding() string {
+	return httpx.ContentEncodingZstd
 }
 
 // Provider implements the core compression middleware's Provider interface
-// for Zstd. Import this module as zstdcompress to distinguish it from the
-// core package:
-//
-//	app.Use(zcompress.New(zcompress.Config{
-//	    Algorithms: []zcompress.Algorithm{"zstd", zcompress.Gzip},
-//	    Providers:  []zcompress.Provider{zstdcompress.Provider{}},
-//	}))
-//
-// To specify a custom compression level:
-//
-//	app.Use(zcompress.New(zcompress.Config{
-//	    Algorithms: []zcompress.Algorithm{"zstd"},
-//	    Providers: []zcompress.Provider{
-//	        zstdcompress.Provider{Level: zstd.SpeedBestCompression},
-//	    },
-//	}))
-type Provider struct {
-	// Level is the zstd compression level to use.
-	// If zero, uses zstd.SpeedDefault.
-	// Valid values: zstd.SpeedFastest, zstd.SpeedDefault,
-	// zstd.SpeedBetterCompression, zstd.SpeedBestCompression. Other
-	// zstd.EncoderLevel values are rejected by the encoder.
-	Level zstd.EncoderLevel
-}
+// for Zstd. It honors the middleware's Config.Level.
+type Provider struct{}
 
-// GetEncoder returns an Encoder for "zstd" encoding.
-func (p Provider) GetEncoder(encoding string) compress.Encoder {
-	if encoding == "zstd" {
-		level := p.Level
-		if level == 0 {
-			level = zstd.SpeedDefault
-		}
-		return Encoder{level: level}
+// GetEncoder returns an Encoder for the "zstd" encoding.
+func (Provider) GetEncoder(encoding string) compress.Encoder {
+	if encoding == httpx.ContentEncodingZstd {
+		return Encoder{}
 	}
 	return nil
 }

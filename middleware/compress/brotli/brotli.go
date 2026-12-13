@@ -1,62 +1,40 @@
-package compress
+package brotli
 
 import (
 	"io"
 
 	"github.com/andybalholm/brotli"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
 	"go.zerohttp.dev/zerohttp/v2/middleware/compress"
 )
 
 // Encoder implements the core compression middleware's Encoder interface for
 // Brotli. Brotli typically provides 20-26% better compression than gzip.
-type Encoder struct {
-	level int
-}
+type Encoder struct{}
 
-// Encode wraps the provided io.Writer with Brotli compression.
-// Uses the encoder's configured level.
-func (e Encoder) Encode(w io.Writer, _ int) io.Writer {
-	return brotli.NewWriterLevel(w, e.level)
+// Encode wraps w with Brotli compression at level. It returns nil when level
+// is outside brotli.BestSpeed (0) to brotli.BestCompression (11), so the
+// middleware panics at construction instead of silently using another level.
+func (Encoder) Encode(w io.Writer, level int) io.Writer {
+	if level < brotli.BestSpeed || level > brotli.BestCompression {
+		return nil
+	}
+	return brotli.NewWriterLevel(w, level)
 }
 
 // Encoding returns the Content-Encoding header value for Brotli.
-func (e Encoder) Encoding() string {
-	return "br"
+func (Encoder) Encoding() string {
+	return httpx.ContentEncodingBrotli
 }
 
 // Provider implements the core compression middleware's Provider interface
-// for Brotli. Import this module as brotlicompress to distinguish it from the
-// core package:
-//
-//	app.Use(zcompress.New(zcompress.Config{
-//	    Algorithms: []zcompress.Algorithm{"br", zcompress.Gzip},
-//	    Providers:  []zcompress.Provider{brotlicompress.Provider{}},
-//	}))
-//
-// To specify a custom compression level:
-//
-//	app.Use(zcompress.New(zcompress.Config{
-//	    Algorithms: []zcompress.Algorithm{"br"},
-//	    Providers: []zcompress.Provider{
-//	        brotlicompress.Provider{Level: 6},
-//	    },
-//	}))
-type Provider struct {
-	// Level is the Brotli compression level to use.
-	// If zero, uses level 4.
-	// Valid values: 1 (fastest) to 11 (brotli.BestCompression).
-	// brotli.BestSpeed (0) cannot be selected because zero means the default.
-	Level int
-}
+// for Brotli. It honors the middleware's Config.Level.
+type Provider struct{}
 
-// GetEncoder returns an Encoder for "br" encoding.
-func (p Provider) GetEncoder(encoding string) compress.Encoder {
-	if encoding == "br" {
-		level := p.Level
-		if level == 0 {
-			level = 4
-		}
-		return Encoder{level: level}
+// GetEncoder returns an Encoder for the "br" encoding.
+func (Provider) GetEncoder(encoding string) compress.Encoder {
+	if encoding == httpx.ContentEncodingBrotli {
+		return Encoder{}
 	}
 	return nil
 }

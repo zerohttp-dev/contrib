@@ -5,8 +5,8 @@ import (
 	"log"
 	"net/http"
 
-	brotlicompress "go.zerohttp.dev/contrib/middleware/compress/brotli/v2"
-	zstdcompress "go.zerohttp.dev/contrib/middleware/compress/zstd/v2"
+	"go.zerohttp.dev/contrib/middleware/compress/brotli/v2"
+	"go.zerohttp.dev/contrib/middleware/compress/zstd/v2"
 	"go.zerohttp.dev/zerohttp/v2"
 	"go.zerohttp.dev/zerohttp/v2/httpx"
 	zcompress "go.zerohttp.dev/zerohttp/v2/middleware/compress"
@@ -27,8 +27,8 @@ func main() {
 			zcompress.Deflate,
 		},
 		Providers: []zcompress.Provider{
-			brotlicompress.Provider{},
-			zstdcompress.Provider{},
+			brotli.Provider{},
+			zstd.Provider{},
 		},
 	}))
 

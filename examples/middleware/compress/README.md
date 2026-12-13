@@ -78,8 +78,8 @@ curl -s -H "Accept-Encoding: gzip" http://localhost:8080/ | wc -c
 
 ```go
 import (
-    brotlicompress "go.zerohttp.dev/contrib/middleware/compress/brotli/v2"
-    zstdcompress "go.zerohttp.dev/contrib/middleware/compress/zstd/v2"
+    "go.zerohttp.dev/contrib/middleware/compress/brotli/v2"
+    "go.zerohttp.dev/contrib/middleware/compress/zstd/v2"
     zcompress "go.zerohttp.dev/zerohttp/v2/middleware/compress"
 )
 
@@ -91,8 +91,8 @@ app.Use(zcompress.New(zcompress.Config{
         zcompress.Gzip,
     },
     Providers: []zcompress.Provider{
-        brotlicompress.Provider{},
-        zstdcompress.Provider{},
+        brotli.Provider{},
+        zstd.Provider{},
     },
 }))
 ```
