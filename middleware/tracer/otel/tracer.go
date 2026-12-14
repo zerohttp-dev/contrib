@@ -144,6 +144,7 @@ var sensitiveQueryParameters = map[string]struct{}{
 	"access_token":         {},
 	"api_key":              {},
 	"apikey":               {},
+	"client_secret":        {},
 	"id_token":             {},
 	"refresh_token":        {},
 	"sig":                  {},

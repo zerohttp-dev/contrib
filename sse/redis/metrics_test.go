@@ -199,3 +199,53 @@ func TestReplayer_Metrics(t *testing.T) {
 		t.Fatalf("%s = %v, want 3", metricReplayed, got)
 	}
 }
+
+func TestMetrics_ErrorAndDropCounters(t *testing.T) {
+	mr := miniredis.RunT(t)
+	reg := metrics.NewRegistry()
+
+	b := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{
+		InstanceID: "counters",
+		Metrics:    reg,
+	})
+	b.incPublishErrors()
+	b.incDecodeErrors()
+	b.incDropped()
+	b.incChannelCloses()
+
+	labels := map[string]string{"instance": "counters"}
+	for name, want := range map[string]float64{
+		metricPublishErrors: 1,
+		metricDecodeErrors:  1,
+		metricDropped:       1,
+		metricChannelCloses: 1,
+	} {
+		if got := metricCounterValue(t, reg, name, labels); got != want {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if stats := b.Stats(); stats.PublishErrors != 1 || stats.DecodeErrors != 1 || stats.Dropped != 1 || stats.ChannelCloses != 1 {
+		t.Fatalf("Broadcaster Stats = %+v", stats)
+	}
+
+	r := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{Metrics: reg})
+	r.incStoreErrors()
+	r.incReplayErrors()
+	r.incDecodeErrors()
+	r.incDropped()
+
+	labels = map[string]string{"stream": r.key, "topic": r.topic}
+	for name, want := range map[string]float64{
+		metricStoreErrors:   1,
+		metricReplayErrors:  1,
+		metricReplayDecode:  1,
+		metricReplayDropped: 1,
+	} {
+		if got := metricCounterValue(t, reg, name, labels); got != want {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if stats := r.Stats(); stats.StoreErrors != 1 || stats.ReplayErrors != 1 || stats.DecodeErrors != 1 || stats.Dropped != 1 {
+		t.Fatalf("Replayer Stats = %+v", stats)
+	}
+}

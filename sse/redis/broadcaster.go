@@ -493,16 +493,21 @@ func subRetryBackoff(failures int) time.Duration {
 // high-water mark is never applied across topics, so live events on the
 // connection's other topics are not suppressed even though the replay did not
 // cover them. Non-ordered IDs always use the bounded set; a negative limit
-// retains every ID.
+// retains every ID. In a scoped replay the high-water mark also requires a
+// canonical stream ID with a sequence part, at or after the replay's starting
+// ID, so a small application-assigned numeric ID is not mistaken for the
+// replayed stream.
 type replayTracker struct {
 	// scope is the topic the replay was restricted to, or "" when the replay
 	// covers every topic.
-	scope    string
-	last     streamID
-	haveLast bool
-	exact    map[string]struct{}
-	order    []string
-	limit    int
+	scope     string
+	last      streamID
+	haveLast  bool
+	floor     streamID
+	haveFloor bool
+	exact     map[string]struct{}
+	order     []string
+	limit     int
 }
 
 type streamID struct {
@@ -517,6 +522,10 @@ const (
 
 func newReplayTracker(lastID string, limit int, scope string) *replayTracker {
 	t := &replayTracker{scope: scope, limit: limit}
+	if sid, ok := parseStreamID(lastID); ok {
+		t.floor = sid
+		t.haveFloor = true
+	}
 	t.record(lastID)
 	return t
 }
@@ -573,9 +582,12 @@ func (t *replayTracker) duplicate(id string) bool {
 
 // duplicateTopic reports whether id was already replayed for topic. An event
 // on another topic was not part of a topic-scoped replay, so it cannot be a
-// duplicate even when its ID matches a replayed one. When the topic matches,
-// ordered IDs are compared against the replay's high-water mark, which may
-// cover more IDs than the bounded window still retains.
+// duplicate even when its ID matches a replayed one. When the topic matches, a
+// canonical stream ID with a sequence part, at or after the replay's starting
+// ID, is compared against the replay's high-water mark, which may cover more
+// IDs than the bounded window still retains. An ID without a sequence part, or
+// one older than the starting ID, is compared exactly, so a small
+// application-assigned numeric ID is not suppressed as if it were a stream ID.
 func (t *replayTracker) duplicateTopic(topic, id string) bool {
 	if t.scope == "" {
 		return t.duplicate(id)
@@ -584,9 +596,13 @@ func (t *replayTracker) duplicateTopic(topic, id string) bool {
 		return false
 	}
 	if sid, ok := parseStreamID(id); ok && t.haveLast {
-		return sid.ms < t.last.ms || (sid.ms == t.last.ms && sid.seq <= t.last.seq)
+		if _, _, hasSequence := strings.Cut(id, "-"); hasSequence &&
+			(!t.haveFloor || !sid.before(t.floor)) {
+			return sid.ms < t.last.ms || (sid.ms == t.last.ms && sid.seq <= t.last.seq)
+		}
 	}
-	return t.duplicate(id)
+	_, ok := t.exact[id]
+	return ok
 }
 
 // sameStreamID reports whether a and b name the same stream entry, including
@@ -918,6 +934,19 @@ func (b *Broadcaster) Unsubscribe(ctx context.Context, conn zsse.Connection, top
 	delete(topics, topic)
 	if len(topics) == 0 {
 		delete(b.connTopics, conn)
+	}
+	// Drop the per-topic dedup wrapper with the subscription. The shared
+	// filter state stays on the connection, so a re-subscribe creates a fresh
+	// wrapper with the same tracker instead of retaining one per topic for the
+	// life of the connection.
+	if wrappers, ok := b.regWrappers[conn]; ok {
+		if wrapper, ok := wrappers[topic]; ok {
+			delete(wrappers, topic)
+			delete(b.wrapperOrigins, wrapper)
+			if len(wrappers) == 0 {
+				delete(b.regWrappers, conn)
+			}
+		}
 	}
 	b.topicSubs[topic]--
 	last := b.topicSubs[topic] <= 0

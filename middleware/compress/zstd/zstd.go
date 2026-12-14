@@ -21,6 +21,10 @@ const (
 // decompression.
 type Encoder struct{}
 
+// newZstdWriter creates the encoder. It is a variable so tests can exercise
+// the construction failure path, which valid levels cannot trigger.
+var newZstdWriter = zstd.NewWriter
+
 // Encode wraps w with Zstd compression at level. It returns nil when level is
 // outside 1-22 or the encoder cannot be created, so the middleware panics at
 // construction instead of silently using another level.
@@ -28,7 +32,7 @@ func (Encoder) Encode(w io.Writer, level int) io.Writer {
 	if level < minLevel || level > maxLevel {
 		return nil
 	}
-	encoder, err := zstd.NewWriter(w, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(level)))
+	encoder, err := newZstdWriter(w, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(level)))
 	if err != nil {
 		return nil
 	}

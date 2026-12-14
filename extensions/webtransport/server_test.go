@@ -20,6 +20,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	wt "github.com/quic-go/webtransport-go"
 	zh "go.zerohttp.dev/zerohttp/v2"
 	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 	"go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
@@ -365,4 +366,24 @@ func TestNew_SetsDefaultHTTP3Limits(t *testing.T) {
 	zhtest.AssertEqual(t, 2*time.Second, h3Server.ReadHeaderTimeout)
 	zhtest.AssertEqual(t, 3*time.Second, h3Server.IdleTimeout)
 	zhtest.AssertEqual(t, 4<<10, h3Server.MaxHeaderBytes)
+}
+
+func TestServer_TLSConfigAccessors(t *testing.T) {
+	s := New(newH3Server(":8443"))
+	zhtest.AssertNil(t, s.GetTLSConfig())
+
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	s.SetTLSConfig(cfg)
+	zhtest.AssertEqual(t, cfg, s.GetTLSConfig())
+}
+
+func TestServer_NilH3Guards(t *testing.T) {
+	s := &Server{Server: &wt.Server{}}
+
+	zhtest.AssertNil(t, s.GetTLSConfig())
+	s.SetTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13})
+	s.SetLimits(time.Second, time.Second, 1024)
+	s.ensureH3ALPN()
+
+	zhtest.AssertNil(t, s.H3)
 }

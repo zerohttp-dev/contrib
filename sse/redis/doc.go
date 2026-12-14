@@ -47,13 +47,18 @@
 // and across concurrent connections by MaxReplayEvents and the replay buffer
 // byte limits, including full-history requests for Last-Event-ID 0-0. An
 // unscoped replay deduplicates ordered Redis stream IDs by high-water mark;
-// other IDs, and every ID in a topic-scoped replay, use a bounded recent
-// window whose size is set by MaxReplayDedupIDs. Duplicate suppression is
-// tracked per topic: a topic-scoped replay never suppresses events on another
-// topic, including live events that arrive after replay finishes, so a live
-// event is delivered even when its ID matches replayed history. Replay
-// ends at the newest stream entry present when it starts, so events appended
-// during replay are delivered live instead of extending catch-up. An invalid
+// other IDs use a bounded recent window whose size is set by
+// MaxReplayDedupIDs. A topic-scoped replay applies the high-water mark only to
+// canonical stream IDs that include a sequence part and are at or after the
+// replay's starting ID; IDs without a sequence part and IDs older than that
+// point use the bounded exact window, so a small application-assigned numeric
+// ID is not suppressed as if it were part of the replayed stream. Duplicate
+// suppression is tracked per topic: a topic-scoped replay never suppresses
+// events on another topic, including live events that arrive after replay
+// finishes, so a live event is delivered even when its ID matches replayed
+// history. Replay ends at the newest stream entry present when it starts, so
+// events appended during replay are delivered live instead of extending
+// catch-up. An invalid
 // Last-Event-ID returns an error before the SSE response is committed. When
 // Redis reports enough stream metadata (Redis 7 and later), a Last-Event-ID
 // older than retained history also returns an error instead of silently

@@ -2,6 +2,7 @@ package zstd
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
 
@@ -46,6 +47,16 @@ func TestEncoder_Encode(t *testing.T) {
 			zhtest.AssertNil(t, Encoder{}.Encode(io.Discard, level))
 		}
 	})
+}
+
+func TestEncoder_EncodeConstructionFailure(t *testing.T) {
+	original := newZstdWriter
+	newZstdWriter = func(io.Writer, ...zstd.EOption) (*zstd.Encoder, error) {
+		return nil, errors.New("encoder unavailable")
+	}
+	t.Cleanup(func() { newZstdWriter = original })
+
+	zhtest.AssertNil(t, Encoder{}.Encode(io.Discard, minLevel))
 }
 
 func TestEncoder_RoundTrip(t *testing.T) {

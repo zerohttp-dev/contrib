@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -465,4 +466,72 @@ func TestStore_CrossSchemaWithCoreCodec(t *testing.T) {
 	var decoded idempotency.Record
 	zhtest.AssertNoError(t, idempotency.JSONCodec{}.Unmarshal([]byte(raw), &decoded))
 	zhtest.AssertDeepEqual(t, record, decoded)
+}
+
+var errRedisUnavailable = errors.New("redis unavailable")
+
+// errorClient fails every Redis command, so the store's error paths can be
+// exercised without a live server.
+type errorClient struct{}
+
+func (errorClient) Get(context.Context, string) *redis.StringCmd {
+	return redis.NewStringResult("", errRedisUnavailable)
+}
+
+func (errorClient) Set(context.Context, string, any, time.Duration) *redis.StatusCmd {
+	return redis.NewStatusResult("", errRedisUnavailable)
+}
+
+func (errorClient) SetArgs(context.Context, string, any, redis.SetArgs) *redis.StatusCmd {
+	return redis.NewStatusResult("", errRedisUnavailable)
+}
+
+func (errorClient) Del(context.Context, ...string) *redis.IntCmd {
+	return redis.NewIntResult(0, errRedisUnavailable)
+}
+
+func (errorClient) Eval(context.Context, string, []string, ...any) *redis.Cmd {
+	return redis.NewCmdResult(nil, errRedisUnavailable)
+}
+
+func TestStore_Delete(t *testing.T) {
+	mr, client := setupTestRedis(t)
+	defer mr.Close()
+
+	store := New(client, Config{KeyPrefix: "idemp"})
+	ctx := context.Background()
+
+	zhtest.AssertNoError(t, store.Set(ctx, "delete-me", idempotency.Record{}, time.Hour))
+	zhtest.AssertTrue(t, mr.Exists("idemp:delete-me"))
+
+	zhtest.AssertNoError(t, store.Delete(ctx, "delete-me"))
+	zhtest.AssertFalse(t, mr.Exists("idemp:delete-me"))
+}
+
+func TestStore_ErrorPaths(t *testing.T) {
+	store := New(errorClient{})
+	ctx := context.Background()
+
+	_, _, err := store.Get(ctx, "key")
+	zhtest.AssertErrorIs(t, err, errRedisUnavailable)
+
+	err = store.Set(ctx, "key", idempotency.Record{}, 0)
+	zhtest.AssertErrorIs(t, err, errRedisUnavailable)
+
+	err = store.Delete(ctx, "key")
+	zhtest.AssertErrorIs(t, err, errRedisUnavailable)
+
+	token, acquired, err := store.Lock(ctx, "key")
+	zhtest.AssertErrorIs(t, err, errRedisUnavailable)
+	zhtest.AssertFalse(t, acquired)
+	zhtest.AssertEqual(t, storage.LockToken(""), token)
+
+	err = store.Unlock(ctx, "key", "token")
+	zhtest.AssertErrorIs(t, err, errRedisUnavailable)
+}
+
+func TestCapKeyTruncatesDigest(t *testing.T) {
+	got := capKey(strings.Repeat("a", 100), 10)
+	zhtest.AssertEqual(t, 10, len(got))
+	zhtest.AssertTrue(t, strings.HasPrefix(got, keyHashPrefix))
 }
