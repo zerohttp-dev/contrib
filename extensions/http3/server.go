@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"time"
 
 	"github.com/quic-go/quic-go/http3"
+	zh "go.zerohttp.dev/zerohttp/v2"
 	zautocert "go.zerohttp.dev/zerohttp/v2/extensions/autocert"
 	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 )
@@ -17,6 +19,13 @@ var (
 	_ zhttp3.ServerWithTLSConfig  = (*Server)(nil)
 	_ zhttp3.ServerWithUnderlying = (*Server)(nil)
 )
+
+// ServerWithLimits is asserted with a local interface rather than
+// zhttp3.ServerWithLimits so this module also builds against zerohttp releases
+// from before that interface existed. zerohttp performs the same method check.
+var _ interface {
+	SetLimits(readHeaderTimeout, idleTimeout time.Duration, maxHeaderBytes int)
+} = (*Server)(nil)
 
 // Server wraps quic-go's http3.Server to implement zerohttp's Server interface.
 type Server struct {
@@ -32,10 +41,22 @@ type Server struct {
 func New(addr string, handler http.Handler) *Server {
 	return &Server{
 		Server: &http3.Server{
-			Addr:    addr,
-			Handler: handler,
+			Addr:              addr,
+			Handler:           handler,
+			ReadHeaderTimeout: zh.DefaultReadHeaderTimeout,
+			IdleTimeout:       zh.DefaultIdleTimeout,
+			MaxHeaderBytes:    zh.DefaultMaxHeaderBytes,
 		},
 	}
+}
+
+// SetLimits applies the HTTPS server's effective header and idle limits. It
+// implements zerohttp's ServerWithLimits so HTTP/3 enforces the same bounds as
+// TCP instead of holding stalled streams indefinitely.
+func (s *Server) SetLimits(readHeaderTimeout, idleTimeout time.Duration, maxHeaderBytes int) {
+	s.ReadHeaderTimeout = readHeaderTimeout
+	s.IdleTimeout = idleTimeout
+	s.MaxHeaderBytes = maxHeaderBytes
 }
 
 // UnderlyingServer returns the wrapped quic-go HTTP/3 server. zerohttp uses it

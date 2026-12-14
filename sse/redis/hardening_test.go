@@ -220,7 +220,7 @@ func TestWithReplay_ConfirmsSubscriptionBeforeTail(t *testing.T) {
 		channel: prefix + "news",
 	}
 	b := newTestBroadcaster(t, client, Config{InstanceID: "sub", ChannelPrefix: prefix})
-	r := NewReplayer(client, ReplayerConfig{StreamKey: "confirm-events", MaxLen: -1})
+	r := NewReplayer(client, ReplayerConfig{StreamKey: "confirm-events", MaxLen: -1, Topic: "news"})
 	r.Store(zsse.Event{Data: []byte("one")})
 
 	req := httptest.NewRequest(http.MethodGet, "/events", nil)
@@ -241,7 +241,7 @@ func TestWithReplay_InvalidLastEventID(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/events", nil)
 	req.Header.Set(httpx.HeaderLastEventId, "not-an-id")
 	rec := newSyncRecorder()
-	if _, err := b.WithReplay(rec, req, r, "news"); err == nil {
+	if _, err := b.WithReplay(rec, req, r); err == nil {
 		t.Fatal("WithReplay accepted an invalid Last-Event-ID")
 	} else if !strings.Contains(err.Error(), "invalid Last-Event-ID") {
 		t.Fatalf("WithReplay error = %v, want invalid Last-Event-ID", err)

@@ -21,6 +21,7 @@ import (
 
 type replayHook struct {
 	inner  zsse.Replayer
+	topic  string
 	during func()
 }
 
@@ -38,6 +39,9 @@ func (r replayHook) Replay(afterID string, send func(zsse.Event) error) (int, er
 // ReplayTopic forwards the inner replayer's topic scope, so the broadcaster
 // scopes duplicate suppression the same way it would without the hook.
 func (r replayHook) ReplayTopic() string {
+	if r.topic != "" {
+		return r.topic
+	}
 	if scoped, ok := r.inner.(TopicReplayer); ok {
 		return scoped.ReplayTopic()
 	}
@@ -139,7 +143,7 @@ func TestWithReplay_CountsIncludeHeldConnection(t *testing.T) {
 	rec := newSyncRecorder()
 
 	checked := false
-	hook := replayHook{inner: noReplay{}, during: func() {
+	hook := replayHook{inner: noReplay{}, topic: "news", during: func() {
 		checked = true
 		if got := sub.ConnectionCount(); got != 1 {
 			t.Fatalf("ConnectionCount during replay = %d, want 1", got)
@@ -210,7 +214,7 @@ func TestWithReplay_BufferOverflowClosesConnection(t *testing.T) {
 	req.Header.Set(httpx.HeaderLastEventId, "1-0")
 	rec := newSyncRecorder()
 
-	hook := replayHook{inner: noReplay{}, during: func() {
+	hook := replayHook{inner: noReplay{}, topic: "news", during: func() {
 		pub.BroadcastTo(context.Background(), "news", zsse.Event{
 			Data: bytes.Repeat([]byte("x"), 1024),
 		})
@@ -258,7 +262,7 @@ func TestWithReplay_PerConnectionBufferOverflow(t *testing.T) {
 	req.Header.Set(httpx.HeaderLastEventId, "1-0")
 	rec := newSyncRecorder()
 
-	hook := replayHook{inner: noReplay{}, during: func() {
+	hook := replayHook{inner: noReplay{}, topic: "news", during: func() {
 		pub.BroadcastTo(context.Background(), "news", zsse.Event{
 			Data: bytes.Repeat([]byte("x"), 1024),
 		})
@@ -754,5 +758,27 @@ func TestWithReplay_TopicScopedReplayKeepsOtherTopicLiveEvent(t *testing.T) {
 	}
 	if strings.Index(body, "data: history") > strings.Index(body, "data: sports-live") {
 		t.Fatalf("cross-topic event arrived before replayed history\n%s", body)
+	}
+}
+
+func TestWithReplay_RejectsUnscopedReplayerForTopics(t *testing.T) {
+	mr := miniredis.RunT(t)
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	replayer := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{
+		StreamKey: "unscoped",
+	})
+	replayer.Store(zsse.Event{Data: []byte("tenant-a")})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, "0-0")
+	rec := httptest.NewRecorder()
+
+	_, err := sub.WithReplay(rec, req, replayer, "tenant-b")
+	if err == nil || !strings.Contains(err.Error(), "replays every topic") {
+		t.Fatalf("WithReplay error = %v, want unscoped replayer rejection", err)
+	}
+	if rec.Body.Len() != 0 || rec.Header().Get(httpx.HeaderContentType) != "" {
+		t.Fatalf("rejection wrote a response: body %q, Content-Type %q",
+			rec.Body.String(), rec.Header().Get(httpx.HeaderContentType))
 	}
 }
