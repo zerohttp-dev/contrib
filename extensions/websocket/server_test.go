@@ -308,6 +308,52 @@ func TestConn_WriteMessage_Context(t *testing.T) {
 	}
 }
 
+func TestConn_ReadMessage_AlreadyCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var conn Conn
+	_, _, err := conn.ReadMessage(ctx)
+	zhtest.AssertErrorIs(t, err, context.Canceled)
+}
+
+func TestConn_ClosedConnectionErrors(t *testing.T) {
+	results := make(chan error, 2)
+	dialTestServer(t, func(conn *Conn, r *http.Request) {
+		_ = conn.Close()
+		_, _, readErr := conn.ReadMessage(r.Context())
+		results <- readErr
+		results <- conn.WriteMessage(r.Context(), zwebsocket.TextMessage, []byte("x"))
+	})
+
+	for range 2 {
+		select {
+		case err := <-results:
+			zhtest.AssertError(t, err)
+		case <-time.After(2 * time.Second):
+			zhtest.AssertFail(t, "closed connection operation did not return")
+		}
+	}
+}
+
+type pastDeadlineContext struct{ context.Context }
+
+func (pastDeadlineContext) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Second), true
+}
+
+type timeoutTestError struct{}
+
+func (timeoutTestError) Error() string   { return "i/o timeout" }
+func (timeoutTestError) Timeout() bool   { return true }
+func (timeoutTestError) Temporary() bool { return true }
+
+func TestContextOrCloseError_PastDeadlineTimeout(t *testing.T) {
+	ctx := pastDeadlineContext{Context: context.Background()}
+	err := contextOrCloseError(ctx, timeoutTestError{})
+	zhtest.AssertErrorIs(t, err, context.DeadlineExceeded)
+}
+
 func TestUpgrader_DefaultReadLimit(t *testing.T) {
 	result := make(chan error, 1)
 	ws := dialTestServer(t, func(conn *Conn, r *http.Request) {

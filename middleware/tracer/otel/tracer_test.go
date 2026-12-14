@@ -3,6 +3,7 @@ package tracer
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -383,6 +384,135 @@ func TestToOtelAttribute(t *testing.T) {
 			result := toOtelAttribute(tt.attr)
 			zhtest.AssertEqual(t, tt.expected.Key, result.Key)
 			zhtest.AssertEqual(t, tt.expected.Value, result.Value)
+		})
+	}
+}
+
+func TestTracer_RedactsSensitiveQueryAttributes(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithSyncer(exporter),
+	)
+	tracer := mustNew(t, provider.Tracer("test"))
+
+	_, span := tracer.Start(context.Background(), "redact",
+		trace.WithAttributes(
+			trace.String("http.target",
+				"/search?page=2&api_key=api-key-secret&apikey=apikey-secret"+
+					"&token=token-secret&sig=sig-secret"),
+			trace.String("http.url", "https://example.com/a?token=url-token-secret&x=1"),
+			trace.String("url.full", "https://example.com/b?apikey=full-apikey-secret"),
+			trace.String("url.query", "token=query-token-secret&page=3"),
+			trace.String("custom.note", "api_key=not-a-request-target"),
+		),
+	)
+	span.End()
+
+	attrs := exporter.GetSpans()[0].Attributes
+	target := attrValue(attrs, "http.target").AsString()
+	for _, secret := range []string{
+		"api-key-secret", "apikey-secret", "token-secret", "sig-secret",
+	} {
+		zhtest.AssertFalse(t, strings.Contains(target, secret))
+	}
+	zhtest.AssertTrue(t, strings.Contains(target, "page=2"))
+	zhtest.AssertTrue(t, strings.Contains(target, "api_key=REDACTED"))
+	zhtest.AssertTrue(t, strings.Contains(target, "apikey=REDACTED"))
+
+	httpURL := attrValue(attrs, "http.url").AsString()
+	zhtest.AssertFalse(t, strings.Contains(httpURL, "url-token-secret"))
+	zhtest.AssertTrue(t, strings.Contains(httpURL, "x=1"))
+
+	fullURL := attrValue(attrs, "url.full").AsString()
+	zhtest.AssertFalse(t, strings.Contains(fullURL, "full-apikey-secret"))
+	zhtest.AssertTrue(t, strings.Contains(fullURL, "apikey=REDACTED"))
+
+	query := attrValue(attrs, "url.query").AsString()
+	zhtest.AssertFalse(t, strings.Contains(query, "query-token-secret"))
+	zhtest.AssertTrue(t, strings.Contains(query, "page=3"))
+
+	// Attributes that are not request targets are not rewritten.
+	zhtest.AssertEqual(t, "api_key=not-a-request-target", attrValue(attrs, "custom.note").AsString())
+}
+
+func TestRedactAttribute(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+		in   string
+		want string
+	}{
+		{
+			name: "no sensitive values preserved",
+			key:  "http.target",
+			in:   "/search?page=2&q=api_key",
+			want: "/search?page=2&q=api_key",
+		},
+		{
+			name: "sensitive values redacted",
+			key:  "http.target",
+			in:   "/search?token=secret&page=2",
+			want: "/search?page=2&token=REDACTED",
+		},
+		{
+			name: "full URL",
+			key:  "url.full",
+			in:   "https://example.com/a?apikey=secret&x=1",
+			want: "https://example.com/a?apikey=REDACTED&x=1",
+		},
+		{
+			name: "bare query",
+			key:  "url.query",
+			in:   "api_key=secret&page=2",
+			want: "api_key=REDACTED&page=2",
+		},
+		{
+			name: "malformed query dropped",
+			key:  "http.target",
+			in:   "/files?token=abc;def",
+			want: "/files",
+		},
+		{
+			name: "malformed bare query redacted",
+			key:  "url.query",
+			in:   "token=abc;def",
+			want: "REDACTED",
+		},
+		{
+			name: "target without query preserved",
+			key:  "http.target",
+			in:   "/files#section",
+			want: "/files#section",
+		},
+		{
+			name: "fragment after query preserved",
+			key:  "http.target",
+			in:   "/files?token=secret#section",
+			want: "/files?token=REDACTED#section",
+		},
+		{
+			name: "empty bare query preserved",
+			key:  "url.query",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "benign bare query preserved",
+			key:  "url.query",
+			in:   "page=2&q=api_key",
+			want: "page=2&q=api_key",
+		},
+		{
+			name: "unrelated key untouched",
+			key:  "custom.note",
+			in:   "token=secret",
+			want: "token=secret",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			zhtest.AssertEqual(t, tt.want, redactAttribute(tt.key, tt.in))
 		})
 	}
 }

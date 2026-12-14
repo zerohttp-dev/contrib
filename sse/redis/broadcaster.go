@@ -52,12 +52,16 @@ type pubSubCommands interface {
 // Config configures a Broadcaster.
 type Config struct {
 	// ChannelPrefix is prepended to Redis Pub/Sub channel names. It namespaces
-	// the application on a shared Redis instance. Default: "zerohttp:sse:".
+	// the application on a shared Redis instance. It does not affect the
+	// Replayer's stream key. The default is shared by all applications using
+	// the same Redis database, so set an application-specific value when Redis
+	// is shared. Default: "zerohttp:sse:".
 	ChannelPrefix string
 
 	// NoPrefix disables the default channel namespace. Use it when channels
 	// must not be prefixed, for example when the Redis client already selects a
-	// dedicated database. When set, ChannelPrefix is ignored.
+	// dedicated database. When set, ChannelPrefix is ignored. NoPrefix affects
+	// Pub/Sub channels only; the stream key is configured separately.
 	NoPrefix bool
 
 	// InstanceID identifies this process in published messages. Broadcasters
@@ -335,11 +339,14 @@ type Broadcaster struct {
 	topicSubs  map[string]int
 	connTopics map[zsse.Connection]map[string]struct{}
 
-	// regWrappers maps a caller-owned connection to the value registered in
-	// the hub. Connections that finished a replay are registered through a
-	// dedup wrapper, while all broadcaster bookkeeping stays keyed by the
-	// caller-owned value. wrapperOrigins maps the wrapper back.
-	regWrappers    map[zsse.Connection]zsse.Connection
+	// filterStates holds duplicate-suppression state for connections that
+	// finished a replay. regWrappers maps a caller-owned connection to one
+	// dedup wrapper per subscribed topic (plus the empty topic for global
+	// broadcasts), so a delivery's topic is known when its ID is checked.
+	// wrapperOrigins maps each wrapper back. All other bookkeeping stays keyed
+	// by the caller-owned value.
+	filterStates   map[zsse.Connection]*replayFilterState
+	regWrappers    map[zsse.Connection]map[string]zsse.Connection
 	wrapperOrigins map[zsse.Connection]zsse.Connection
 
 	// redisMu serializes subscription reconciliation. reconcile reads the
@@ -385,11 +392,22 @@ type subConfirmKey struct {
 	kind    string
 }
 
-// replayFilterConn suppresses events whose IDs were already replayed. It is
-// registered in the hub in place of the caller-owned connection once replay
-// finishes, so Pub/Sub messages published during replay and still queued when
-// it ends are not delivered a second time. The tracker retains ordered IDs as
-// a high-water mark and non-ordered IDs in a bounded set.
+// replayFilterState is shared by every dedup wrapper for one connection. The
+// mutex serializes writes to the underlying connection across global and
+// topic deliveries. The tracker is read-only once the replay finishes.
+type replayFilterState struct {
+	mu           sync.Mutex
+	tracker      *replayTracker
+	w            http.ResponseWriter
+	writeTimeout time.Duration
+}
+
+// replayFilterConn suppresses events whose IDs were already replayed on this
+// wrapper's topic. One wrapper is registered per topic, plus one for the empty
+// global topic, so an ID replayed on one topic never suppresses the same ID on
+// another topic. The wrappers are registered in the hub in place of the
+// caller-owned connection once replay finishes, so Pub/Sub messages published
+// during replay and still queued when it ends are not delivered a second time.
 //
 // Send also bounds writes with the broadcaster's WriteTimeout. The hub cannot
 // apply its usual bounded write here because the wrapper, being outside the
@@ -398,20 +416,18 @@ type subConfirmKey struct {
 type replayFilterConn struct {
 	zsse.Connection
 
-	mu           sync.Mutex
-	tracker      *replayTracker
-	w            http.ResponseWriter
-	writeTimeout time.Duration
+	state *replayFilterState
+	topic string
 }
 
 func (c *replayFilterConn) Send(event zsse.Event) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
 
-	if c.tracker.duplicate(event.ID) {
+	if c.state.tracker.duplicateTopic(c.topic, event.ID) {
 		return nil
 	}
-	if c.writeTimeout > 0 {
+	if c.state.writeTimeout > 0 {
 		// The core SSE connection has its own configured write timeout and a
 		// deadline-aware send path, so an external deadline here would clear
 		// http.Server.WriteTimeout after the write.
@@ -421,12 +437,12 @@ func (c *replayFilterConn) Send(event zsse.Event) error {
 		if sender, ok := c.Connection.(interface {
 			SendWithTimeout(zsse.Event, time.Duration) error
 		}); ok {
-			return sender.SendWithTimeout(event, c.writeTimeout)
+			return sender.SendWithTimeout(event, c.state.writeTimeout)
 		}
 	}
-	if c.writeTimeout > 0 && c.w != nil {
-		rc := http.NewResponseController(c.w)
-		if err := rc.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err == nil {
+	if c.state.writeTimeout > 0 && c.state.w != nil {
+		rc := http.NewResponseController(c.state.w)
+		if err := rc.SetWriteDeadline(time.Now().Add(c.state.writeTimeout)); err == nil {
 			defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 		}
 	}
@@ -471,13 +487,13 @@ func subRetryBackoff(failures int) time.Duration {
 // replayTracker drops replay duplicates without retaining every replayed ID.
 // Unscoped replays can order Redis Stream IDs and plain integers, so only the
 // high-water mark is needed. A topic-scoped replay keeps a high-water mark for
-// its own topic, used when a buffered event's topic is known, and also keeps
-// ordered IDs in a bounded recent set for deliveries whose topic cannot be
-// determined, such as through the resumed hub wrapper. The shared high-water
-// mark is never applied across topics, so live events on the connection's
-// other topics are not suppressed even though the replay did not cover them.
-// Non-ordered IDs always use the bounded set; a negative limit retains every
-// ID.
+// its own topic and keeps ordered IDs in a bounded recent set for its own
+// topic as well. Every duplicate check is made against a known topic: buffered
+// events carry their topic and the resumed wrappers are per-topic. The shared
+// high-water mark is never applied across topics, so live events on the
+// connection's other topics are not suppressed even though the replay did not
+// cover them. Non-ordered IDs always use the bounded set; a negative limit
+// retains every ID.
 type replayTracker struct {
 	// scope is the topic the replay was restricted to, or "" when the replay
 	// covers every topic.
@@ -517,9 +533,10 @@ func (t *replayTracker) record(id string) {
 		if t.scope == "" {
 			return
 		}
-		// A scoped replay also keeps the ID in the bounded window: the resumed
-		// wrapper sees live deliveries without their topic, so it can only
-		// match replayed IDs exactly.
+		// A scoped replay also keeps the ID in the bounded window: the scope
+		// topic's wrapper matches exactly as well as against the high-water
+		// mark, so an ID that falls out of the high-water window is still
+		// suppressed on its own topic.
 	}
 	if t.exact == nil {
 		t.exact = make(map[string]struct{})
@@ -696,7 +713,8 @@ func New(client Client, cfg ...Config) *Broadcaster {
 		conns:                             make(map[zsse.Connection]struct{}),
 		topicSubs:                         make(map[string]int),
 		connTopics:                        make(map[zsse.Connection]map[string]struct{}),
-		regWrappers:                       make(map[zsse.Connection]zsse.Connection),
+		regWrappers:                       make(map[zsse.Connection]map[string]zsse.Connection),
+		filterStates:                      make(map[zsse.Connection]*replayFilterState),
 		wrapperOrigins:                    make(map[zsse.Connection]zsse.Connection),
 		appliedSubs:                       make(map[string]bool),
 		subRetries:                        make(map[string]*subRetryState),
@@ -775,20 +793,60 @@ func (b *Broadcaster) Register(ctx context.Context, conn zsse.Connection) {
 // same cleanup when it unregisters a connection after a failed broadcast.
 func (b *Broadcaster) Unregister(ctx context.Context, conn zsse.Connection) {
 	b.mu.Lock()
-	registered := b.registeredLocked(conn)
+	registered := b.hubConnsLocked(conn)
 	b.mu.Unlock()
 
-	b.hub.Unregister(ctx, registered)
+	for _, hubConn := range registered {
+		b.hub.Unregister(ctx, hubConn)
+	}
 	b.releaseConn(conn)
 }
 
-// registeredLocked returns the value the hub holds for conn. Callers must hold
-// b.mu.
-func (b *Broadcaster) registeredLocked(conn zsse.Connection) zsse.Connection {
-	if wrapper, ok := b.regWrappers[conn]; ok {
-		return wrapper
+// registeredLocked returns the hub value for conn and topic without creating a
+// wrapper. Callers must hold b.mu.
+func (b *Broadcaster) registeredLocked(conn zsse.Connection, topic string) zsse.Connection {
+	if wrappers, ok := b.regWrappers[conn]; ok {
+		if wrapper, ok := wrappers[topic]; ok {
+			return wrapper
+		}
 	}
 	return conn
+}
+
+// wrapperLocked returns the dedup wrapper for conn and topic, creating one when
+// the connection finished a replay. It returns conn itself when the connection
+// has no replay filter. Callers must hold b.mu.
+func (b *Broadcaster) wrapperLocked(conn zsse.Connection, topic string) zsse.Connection {
+	state := b.filterStates[conn]
+	if state == nil {
+		return conn
+	}
+	wrappers := b.regWrappers[conn]
+	if wrappers == nil {
+		wrappers = make(map[string]zsse.Connection)
+		b.regWrappers[conn] = wrappers
+	}
+	if wrapper, ok := wrappers[topic]; ok {
+		return wrapper
+	}
+	wrapper := &replayFilterConn{Connection: conn, state: state, topic: topic}
+	wrappers[topic] = wrapper
+	b.wrapperOrigins[wrapper] = conn
+	return wrapper
+}
+
+// hubConnsLocked returns every value the hub holds for conn. Callers must hold
+// b.mu.
+func (b *Broadcaster) hubConnsLocked(conn zsse.Connection) []zsse.Connection {
+	wrappers, ok := b.regWrappers[conn]
+	if !ok || len(wrappers) == 0 {
+		return []zsse.Connection{conn}
+	}
+	conns := make([]zsse.Connection, 0, len(wrappers))
+	for _, wrapper := range wrappers {
+		conns = append(conns, wrapper)
+	}
+	return conns
 }
 
 // Subscribe adds a connection to a local topic and, for the first local
@@ -808,9 +866,11 @@ func (b *Broadcaster) Subscribe(ctx context.Context, conn zsse.Connection, topic
 	// Keep the hub update under b.mu so concurrent unregistration either
 	// removes this connection before the check above or removes the topic
 	// after this call; it cannot miss a late re-add. A held connection is not
-	// in the hub yet; resumeAfterReplay adds its tracked topics.
+	// in the hub yet; resumeAfterReplay adds its tracked topics. A connection
+	// that finished a replay subscribes through a per-topic wrapper so
+	// duplicate suppression knows which topic the delivery belongs to.
 	if _, held := b.held[conn]; !held {
-		b.hub.Subscribe(ctx, b.registeredLocked(conn), topic)
+		b.hub.Subscribe(ctx, b.wrapperLocked(conn, topic), topic)
 	}
 	if topic == "" {
 		b.mu.Unlock()
@@ -841,7 +901,7 @@ func (b *Broadcaster) Subscribe(ctx context.Context, conn zsse.Connection, topic
 // so an unmatched unsubscribe does not underflow the topic count.
 func (b *Broadcaster) Unsubscribe(ctx context.Context, conn zsse.Connection, topic string) {
 	b.mu.Lock()
-	b.hub.Unsubscribe(ctx, b.registeredLocked(conn), topic)
+	b.hub.Unsubscribe(ctx, b.registeredLocked(conn, topic), topic)
 	if topic == "" {
 		b.mu.Unlock()
 		return
@@ -883,11 +943,17 @@ func (b *Broadcaster) releaseConn(conn zsse.Connection) {
 	if original, ok := b.wrapperOrigins[conn]; ok {
 		origin = original
 	}
-	registered := b.registeredLocked(origin)
-	// Drop wrapper mappings together with the connection they belong to.
+	registered := b.registeredLocked(origin, "")
+	// Drop every wrapper mapping together with the connection they belong to.
+	var wrappers []zsse.Connection
+	for _, wrapper := range b.regWrappers[origin] {
+		wrappers = append(wrappers, wrapper)
+		delete(b.wrapperOrigins, wrapper)
+	}
 	delete(b.wrapperOrigins, conn)
 	delete(b.wrapperOrigins, registered)
 	delete(b.regWrappers, origin)
+	delete(b.filterStates, origin)
 
 	delete(b.conns, origin)
 	if buf, held := b.held[origin]; held {
@@ -915,6 +981,12 @@ func (b *Broadcaster) releaseConn(conn zsse.Connection) {
 	b.updateReplayBufferGauge()
 	b.mu.Unlock()
 
+	// Remove the topic wrappers from the hub after dropping the lock: each
+	// Unregister may call back into releaseConn for a wrapper. The mapping
+	// deletion above makes those nested calls no-ops for this connection.
+	for _, wrapper := range wrappers {
+		b.hub.Unregister(b.ctx, wrapper)
+	}
 	for _, topic := range reconcile {
 		b.reconcile(topic)
 	}
@@ -1218,9 +1290,11 @@ func (b *Broadcaster) BroadcastTo(ctx context.Context, topic string, event zsse.
 // WithReplay creates an SSE connection, registers and subscribes it, and
 // replays events after the request's Last-Event-ID before releasing live
 // delivery. Live events for the subscription are buffered during replay and
-// flushed in order afterwards; events whose ID was already replayed are
-// skipped, including when a publisher rebroadcasts them after replay finishes.
-// Pass an empty topic for the global stream. Multiple topics may be supplied.
+// flushed in order afterwards; events whose ID was already replayed on the
+// same topic are skipped, including when a publisher rebroadcasts them after
+// replay finishes. An ID replayed on one topic does not suppress the same ID
+// on another topic. Pass an empty topic for the global stream. Multiple topics
+// may be supplied.
 //
 // A replayer scoped to a topic (see TopicReplayer) must replay a topic that is
 // also one of the live subscription topics; otherwise replay and live delivery
@@ -1454,16 +1528,12 @@ func (b *Broadcaster) holdForReplay(conn zsse.Connection, configured []string) e
 }
 
 // resumeAfterReplay flushes buffered live events while continuing to buffer
-// new ones, then atomically adds a dedup wrapper for the connection to the
-// local hub. The wrapper stays registered so events that were published during
-// replay and are still queued in the Pub/Sub channel are not delivered twice.
+// new ones, then atomically registers per-topic dedup wrappers for the
+// connection in the local hub. The wrappers stay registered so events that
+// were published during replay and are still queued in the Pub/Sub channel
+// are not delivered twice. Each wrapper carries its topic, so a replayed ID on
+// one topic cannot suppress the same ID on another.
 func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, conn zsse.Connection, replayed *replayTracker) error {
-	filtered := &replayFilterConn{
-		Connection:   conn,
-		tracker:      replayed,
-		w:            w,
-		writeTimeout: b.hub.WriteTimeout,
-	}
 	for {
 		b.replayMu.Lock()
 		b.mu.Lock()
@@ -1496,11 +1566,16 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, conn zsse.Connect
 		if len(batch) == 0 {
 			delete(b.held, conn)
 			b.heldCount.Add(-1)
-			b.regWrappers[conn] = filtered
-			b.wrapperOrigins[filtered] = conn
-			b.hub.Register(b.ctx, filtered)
+			b.filterStates[conn] = &replayFilterState{
+				tracker:      replayed,
+				w:            w,
+				writeTimeout: b.hub.WriteTimeout,
+			}
+			// The global wrapper is registered for Broadcast, and each topic
+			// wrapper is subscribed separately so dedup sees the topic.
+			b.hub.Register(b.ctx, b.wrapperLocked(conn, ""))
 			for topic := range b.connTopics[conn] {
-				b.hub.Subscribe(b.ctx, filtered, topic)
+				b.hub.Subscribe(b.ctx, b.wrapperLocked(conn, topic), topic)
 			}
 			b.mu.Unlock()
 			b.replayMu.Unlock()
@@ -1625,9 +1700,11 @@ func (b *Broadcaster) Close() error {
 		b.pubsub = nil
 		b.subOps = nil
 		b.cancel()
-		conns := make([]zsse.Connection, 0, len(b.conns))
+		origins := make([]zsse.Connection, 0, len(b.conns))
+		var conns []zsse.Connection
 		for conn := range b.conns {
-			conns = append(conns, b.registeredLocked(conn))
+			origins = append(origins, conn)
+			conns = append(conns, b.hubConnsLocked(conn)...)
 		}
 		b.mu.Unlock()
 
@@ -1638,6 +1715,8 @@ func (b *Broadcaster) Close() error {
 		}
 		for _, conn := range conns {
 			b.hub.Unregister(b.ctx, conn)
+		}
+		for _, conn := range origins {
 			_ = conn.Close()
 		}
 	})

@@ -56,7 +56,8 @@ replayer, so `http://localhost:9090/metrics` exposes their counters and gauges.
 
 Channels and the stream default to the `zerohttp:sse:` namespace. Set
 `ChannelPrefix` (or `NoPrefix`) and `StreamKey` so applications sharing a Redis
-instance do not collide.
+instance do not collide. `NoPrefix` affects Pub/Sub channels only; `StreamKey`
+is always the full stream key.
 
 Topics are trusted identifiers. If a topic comes from a request, authorize it
 before subscribing or publishing, and include a tenant identifier in the topic

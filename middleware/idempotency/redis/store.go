@@ -61,8 +61,10 @@ func newLockToken() (storage.LockToken, error) {
 // Config configures the Store.
 type Config struct {
 	// KeyPrefix is the prefix for idempotency keys. A separator is inserted
-	// when the prefix does not already end with a colon.
-	// Default: "zerohttp:idempotency:".
+	// when the prefix does not already end with a colon. It covers both stored
+	// records and lock keys. The default is shared by all applications using
+	// the same Redis database, so set an application-specific value when Redis
+	// is shared. Default: "zerohttp:idempotency:".
 	KeyPrefix string
 
 	// NoPrefix disables the default namespace. Use it when keys must not be

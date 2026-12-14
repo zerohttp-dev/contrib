@@ -44,10 +44,13 @@ docker-compose up -d
 ## Running the Example
 
 ```bash
-go run .
+JWT_SECRET="$(openssl rand -hex 32)" go run .
 ```
 
 The server starts on `http://localhost:8080`.
+
+The example reads the HS256 signing key from `JWT_SECRET` and refuses to start
+unless it is at least 32 bytes. Never commit a real secret.
 
 ## Endpoints
 

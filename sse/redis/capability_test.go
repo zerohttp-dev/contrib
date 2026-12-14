@@ -59,9 +59,11 @@ func (f *fakeTimedSender) SendWithTimeout(event zsse.Event, timeout time.Duratio
 func TestReplayFilterConnSendUsesConnectionWritePath(t *testing.T) {
 	setter := &fakeTimeoutSetter{fakeSSEConn: newFakeSSEConn()}
 	conn := &replayFilterConn{
-		Connection:   setter,
-		tracker:      newReplayTracker("", -1, ""),
-		writeTimeout: 5 * time.Second,
+		Connection: setter,
+		state: &replayFilterState{
+			tracker:      newReplayTracker("", -1, ""),
+			writeTimeout: 5 * time.Second,
+		},
 	}
 	event := zsse.Event{ID: "1-0", Data: []byte("payload")}
 
@@ -79,9 +81,11 @@ func TestReplayFilterConnSendUsesConnectionWritePath(t *testing.T) {
 func TestReplayFilterConnSendFallsBackToSendWithTimeout(t *testing.T) {
 	sender := &fakeTimedSender{fakeSSEConn: newFakeSSEConn()}
 	conn := &replayFilterConn{
-		Connection:   sender,
-		tracker:      newReplayTracker("", -1, ""),
-		writeTimeout: 3 * time.Second,
+		Connection: sender,
+		state: &replayFilterState{
+			tracker:      newReplayTracker("", -1, ""),
+			writeTimeout: 3 * time.Second,
+		},
 	}
 	event := zsse.Event{ID: "2-0", Data: []byte("payload")}
 

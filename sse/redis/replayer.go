@@ -31,7 +31,10 @@ var (
 // ReplayerConfig configures a Replayer.
 type ReplayerConfig struct {
 	// StreamKey is the Redis Stream that holds events. It namespaces the
-	// application on a shared Redis instance. Default: "zerohttp:sse:events".
+	// application on a shared Redis instance independently of the
+	// Broadcaster's ChannelPrefix. The default is shared by all applications
+	// using the same Redis database, so set an application-specific value when
+	// Redis is shared. Default: "zerohttp:sse:events".
 	StreamKey string
 
 	// Topic scopes the replayer to events stored with this topic. Store writes
@@ -63,16 +66,20 @@ type ReplayerConfig struct {
 	// default; a negative value disables the limit. Default: 1 MiB.
 	MaxEventBytes int
 
-	// MaxReplayEvents bounds the number of events one Replay call sends. A
-	// replay that needs more fails instead of streaming unbounded history to a
-	// client. Zero uses the default; a negative value disables the limit.
-	// Default: 10000.
+	// MaxReplayEvents bounds the number of stream entries one Replay call
+	// processes, including entries skipped because they belong to another
+	// topic, exceed MaxEventBytes, or cannot be decoded. Charging skipped
+	// entries keeps a stream full of irrelevant entries from making replay
+	// iterate without bound. It also bounds the number of events sent, because
+	// every sent event is processed. Zero uses the default; a negative value
+	// disables the limit. Default: 10000.
 	MaxReplayEvents int
 
-	// MaxReplayBytes bounds the total encoded event bytes one Replay call
-	// sends. The limit is checked before each event, so a replay that needs
-	// more fails instead of streaming unbounded history. Zero uses the
-	// default; a negative value disables the limit. Default: 8 MiB.
+	// MaxReplayBytes bounds the total encoded bytes one Replay call processes,
+	// including entries it skips. The limit is checked before each entry is
+	// examined, so a replay that needs more fails instead of scanning
+	// unbounded history. Zero uses the default; a negative value disables the
+	// limit. Default: 8 MiB.
 	MaxReplayBytes int
 
 	// Metrics, if set, receives the same counters exposed by Stats. Use
@@ -314,9 +321,11 @@ func (r *Replayer) Store(event zsse.Event) zsse.Event {
 // history when Redis reports enough stream metadata, returns an error instead
 // of silently skipping a gap. When Topic is configured, entries tagged with
 // another topic are skipped. Stream history is read in bounded pages so a
-// reconnect does not load the whole retained stream into memory at once, and
-// MaxReplayEvents and MaxReplayBytes bound the total replay so a full-history
-// request cannot stream unbounded work.
+// reconnect does not load the whole retained stream into memory at once.
+// MaxReplayEvents and MaxReplayBytes bound the total replay work: they count
+// every entry the replay processes, including entries skipped for another
+// topic, for exceeding MaxEventBytes, or for a decode error, so skipped
+// entries cannot be used to make replay scan unbounded data for free.
 func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, error) {
 	if err := r.ValidateReplayID(afterID); err != nil {
 		return 0, err
@@ -340,14 +349,13 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 	}
 
 	count := 0
-	sentBytes := 0
-	fetchSize := r.pageSize()
-	if fetchSize < 2 {
+	scanned := 0
+	scannedBytes := 0
+	fetchSize := max(r.pageSize(),
 		// XRANGE includes start. With a page size of 1 every page would return
 		// the entry at start again, so fetch one extra entry to guarantee
 		// progress past it.
-		fetchSize = 2
-	}
+		2)
 	for {
 		ctx, cancel := r.operationContext()
 		messages, err := r.client.XRangeN(ctx, r.key, start, tail, fetchSize).Result()
@@ -370,6 +378,35 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 				continue
 			}
 
+			// Every entry past the replay boundary consumes replay work, even
+			// when it is skipped below. Charging skipped entries bounds the
+			// scan of a stream whose entries are mostly irrelevant, which
+			// otherwise lets an attacker make replay iterate unbounded data
+			// without sending anything.
+			raw, ok := msg.Values[eventField].(string)
+			entryBytes := len(raw)
+			if !ok {
+				// A missing event field still costs the entry ID and decode
+				// attempt; charge a small amount so the byte budget counts it.
+				entryBytes = len(msg.ID)
+			}
+			scanned++
+			if r.maxReplayEvents > 0 && scanned > r.maxReplayEvents {
+				return count, fmt.Errorf(
+					"sse/redis: replay exceeds MaxReplayEvents %d",
+					r.maxReplayEvents,
+				)
+			}
+			// Compare against the remaining budget instead of adding first, so
+			// the accounting cannot overflow on 32-bit platforms.
+			if r.maxReplayBytes > 0 && entryBytes > r.maxReplayBytes-scannedBytes {
+				return count, fmt.Errorf(
+					"sse/redis: replay exceeds MaxReplayBytes %d",
+					r.maxReplayBytes,
+				)
+			}
+			scannedBytes += entryBytes
+
 			if r.topic != "" {
 				topic, _ := msg.Values[topicField].(string)
 				if topic != r.topic {
@@ -377,7 +414,6 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 				}
 			}
 
-			raw, ok := msg.Values[eventField].(string)
 			if !ok {
 				r.incDecodeErrors()
 				r.report(fmt.Errorf("sse/redis: replay entry %q missing %q field", msg.ID, eventField))
@@ -390,18 +426,6 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 					msg.ID, len(raw), r.maxEventBytes,
 				))
 				continue
-			}
-			if r.maxReplayEvents > 0 && count >= r.maxReplayEvents {
-				return count, fmt.Errorf(
-					"sse/redis: replay exceeds MaxReplayEvents %d",
-					r.maxReplayEvents,
-				)
-			}
-			if r.maxReplayBytes > 0 && sentBytes+len(raw) > r.maxReplayBytes {
-				return count, fmt.Errorf(
-					"sse/redis: replay exceeds MaxReplayBytes %d",
-					r.maxReplayBytes,
-				)
 			}
 
 			var event zsse.Event
@@ -416,7 +440,6 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 				return count, err
 			}
 			count++
-			sentBytes += len(raw)
 			r.incReplayed()
 		}
 

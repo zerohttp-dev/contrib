@@ -36,7 +36,10 @@ type Client interface {
 // Config configures the Store.
 type Config struct {
 	// KeyPrefix is the prefix for cache keys. A separator is inserted when the
-	// prefix does not already end with a colon. Default: "zerohttp:cache:".
+	// prefix does not already end with a colon. It covers every key the store
+	// writes. The default is shared by all applications using the same Redis
+	// database, so set an application-specific value when Redis is shared.
+	// Default: "zerohttp:cache:".
 	KeyPrefix string
 	// NoPrefix disables the default namespace. Use it when keys must not be
 	// prefixed, for example when the Redis client already selects a database.
