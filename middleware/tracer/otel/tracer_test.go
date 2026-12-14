@@ -399,7 +399,7 @@ func TestTracer_RedactsSensitiveQueryAttributes(t *testing.T) {
 		trace.WithAttributes(
 			trace.String("http.target",
 				"/search?page=2&api_key=api-key-secret&apikey=apikey-secret"+
-					"&token=token-secret&sig=sig-secret"),
+					"&token=token-secret&sig=sig-secret&client_secret=client-secret"),
 			trace.String("http.url", "https://example.com/a?token=url-token-secret&x=1"),
 			trace.String("url.full", "https://example.com/b?apikey=full-apikey-secret"),
 			trace.String("url.query", "token=query-token-secret&page=3"),
@@ -411,13 +411,14 @@ func TestTracer_RedactsSensitiveQueryAttributes(t *testing.T) {
 	attrs := exporter.GetSpans()[0].Attributes
 	target := attrValue(attrs, "http.target").AsString()
 	for _, secret := range []string{
-		"api-key-secret", "apikey-secret", "token-secret", "sig-secret",
+		"api-key-secret", "apikey-secret", "token-secret", "sig-secret", "client-secret",
 	} {
 		zhtest.AssertFalse(t, strings.Contains(target, secret))
 	}
 	zhtest.AssertTrue(t, strings.Contains(target, "page=2"))
 	zhtest.AssertTrue(t, strings.Contains(target, "api_key=REDACTED"))
 	zhtest.AssertTrue(t, strings.Contains(target, "apikey=REDACTED"))
+	zhtest.AssertTrue(t, strings.Contains(target, "client_secret=REDACTED"))
 
 	httpURL := attrValue(attrs, "http.url").AsString()
 	zhtest.AssertFalse(t, strings.Contains(httpURL, "url-token-secret"))
@@ -465,6 +466,12 @@ func TestRedactAttribute(t *testing.T) {
 			key:  "url.query",
 			in:   "api_key=secret&page=2",
 			want: "api_key=REDACTED&page=2",
+		},
+		{
+			name: "client secret",
+			key:  "url.query",
+			in:   "client_secret=secret&page=2",
+			want: "client_secret=REDACTED&page=2",
 		},
 		{
 			name: "malformed query dropped",

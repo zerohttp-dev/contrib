@@ -314,8 +314,23 @@ func TestReplayTracker_Bounded(t *testing.T) {
 	if scoped.duplicateTopic("sports", "101-0") {
 		t.Fatal("scoped tracker suppressed an exactly replayed ID from another topic")
 	}
-	if !scoped.duplicateTopic("news", "50-0") {
-		t.Fatal("scoped high-water mark did not cover an older replayed-topic ID")
+	// The high-water mark only covers canonical stream IDs at or after the
+	// replay's starting ID. Older IDs and IDs without a sequence part use the
+	// exact window, so application-assigned numeric IDs are not suppressed.
+	if scoped.duplicateTopic("news", "50-0") {
+		t.Fatal("scoped high-water mark suppressed an ID older than the replay start")
+	}
+	if scoped.duplicateTopic("news", "42") {
+		t.Fatal("scoped high-water mark suppressed a numeric ID without a sequence")
+	}
+	if scoped.duplicateTopic("news", "42-0") {
+		t.Fatal("scoped high-water mark suppressed an ordered ID older than the replay start")
+	}
+	if !scoped.duplicateTopic("news", "100-0") {
+		t.Fatal("scoped tracker did not match the replay starting ID exactly")
+	}
+	if !scoped.duplicateTopic("news", "100-5") {
+		t.Fatal("scoped high-water mark did not cover an ID between the start and the last replayed ID")
 	}
 	// Without a topic, the resumed wrapper can only match exact replayed IDs;
 	// applying the scoped high-water mark there would drop other topics.
@@ -849,5 +864,110 @@ func TestWithReplay_RejectsUnscopedReplayerForTopics(t *testing.T) {
 	if rec.Body.Len() != 0 || rec.Header().Get(httpx.HeaderContentType) != "" {
 		t.Fatalf("rejection wrote a response: body %q, Content-Type %q",
 			rec.Body.String(), rec.Header().Get(httpx.HeaderContentType))
+	}
+}
+
+func TestWithReplay_ScopedReplayDeliversApplicationNumericIDs(t *testing.T) {
+	mr := miniredis.RunT(t)
+	replayer := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{
+		StreamKey: "numeric-ids",
+		Topic:     "news",
+	})
+	history := replayer.Store(zsse.Event{Data: []byte("history")})
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	pub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "pub"})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, history.ID)
+	rec := newSyncRecorder()
+	stream, err := sub.WithReplay(rec, req, replayer, "news")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+	defer func() {
+		sub.Unregister(context.Background(), stream)
+		_ = stream.Close()
+	}()
+
+	// Application events are not Redis stream entries. Their IDs must not be
+	// suppressed by the replay's stream high-water mark, even when they look
+	// like small integers or ordered IDs older than the replay start.
+	pub.BroadcastTo(context.Background(), "news", zsse.Event{ID: "42", Data: []byte("live-numeric")})
+	pub.BroadcastTo(context.Background(), "news", zsse.Event{ID: "42-0", Data: []byte("live-ordered-old")})
+	// A rebroadcast of an ID that was actually replayed is still suppressed.
+	pub.BroadcastTo(context.Background(), "news", zsse.Event{ID: history.ID, Data: []byte("live-replayed")})
+
+	waitFor(t, 3*time.Second, func() bool {
+		body := rec.BodyString()
+		return strings.Contains(body, "live-numeric") && strings.Contains(body, "live-ordered-old")
+	}, "application-assigned live IDs")
+
+	body := rec.BodyString()
+	for _, want := range []string{"live-numeric", "live-ordered-old"} {
+		if got := strings.Count(body, "data: "+want); got != 1 {
+			t.Fatalf("%s delivered %d times, want 1\n%s", want, got, body)
+		}
+	}
+	if strings.Contains(body, "live-replayed") {
+		t.Fatalf("replayed ID was delivered again\n%s", body)
+	}
+}
+
+func TestUnsubscribeReleasesReplayWrapper(t *testing.T) {
+	mr := miniredis.RunT(t)
+	replayer := NewReplayer(newTestRedisClient(t, mr.Addr()), ReplayerConfig{
+		StreamKey: "wrapper-release",
+		Topic:     "news",
+	})
+	history := replayer.Store(zsse.Event{Data: []byte("history")})
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, history.ID)
+	rec := newSyncRecorder()
+	stream, err := sub.WithReplay(rec, req, replayer, "news", "sports")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+	defer func() {
+		sub.Unregister(context.Background(), stream)
+		_ = stream.Close()
+	}()
+
+	sub.mu.Lock()
+	sportsWrapper, sportsOK := sub.regWrappers[stream]["sports"]
+	newsWrapper, newsOK := sub.regWrappers[stream]["news"]
+	sub.mu.Unlock()
+	if !sportsOK || !newsOK {
+		t.Fatalf("topic wrappers missing after replay: sports=%v news=%v", sportsOK, newsOK)
+	}
+
+	sub.Unsubscribe(context.Background(), stream, "sports")
+
+	sub.mu.Lock()
+	_, sportsStillThere := sub.regWrappers[stream]["sports"]
+	_, originStillThere := sub.wrapperOrigins[sportsWrapper]
+	_, newsStillThere := sub.regWrappers[stream]["news"]
+	_, newsOriginStillThere := sub.wrapperOrigins[newsWrapper]
+	sub.mu.Unlock()
+	if sportsStillThere {
+		t.Fatal("sports wrapper was retained after Unsubscribe")
+	}
+	if originStillThere {
+		t.Fatal("sports wrapper origin was retained after Unsubscribe")
+	}
+	if !newsStillThere || !newsOriginStillThere {
+		t.Fatal("news wrapper was removed by another topic's Unsubscribe")
+	}
+
+	// The shared filter state survives, so a re-subscribe recreates a wrapper
+	// that still deduplicates the replayed stream.
+	sub.Subscribe(context.Background(), stream, "sports")
+	sub.mu.Lock()
+	_, recreated := sub.regWrappers[stream]["sports"]
+	sub.mu.Unlock()
+	if !recreated {
+		t.Fatal("re-subscribe did not recreate the sports wrapper")
 	}
 }
