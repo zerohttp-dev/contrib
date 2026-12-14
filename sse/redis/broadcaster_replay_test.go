@@ -311,6 +311,9 @@ func TestReplayTracker_Bounded(t *testing.T) {
 	if scoped.duplicateTopic("sports", "50-0") {
 		t.Fatal("scoped tracker suppressed an ID from another topic")
 	}
+	if scoped.duplicateTopic("sports", "101-0") {
+		t.Fatal("scoped tracker suppressed an exactly replayed ID from another topic")
+	}
 	if !scoped.duplicateTopic("news", "50-0") {
 		t.Fatal("scoped high-water mark did not cover an older replayed-topic ID")
 	}
@@ -700,6 +703,72 @@ func TestWithReplay_ReplayGlobalByteBudget(t *testing.T) {
 	}
 	if sub.replayBytes != 0 {
 		t.Fatalf("global replay accounting = %d, want 0 after failure", sub.replayBytes)
+	}
+}
+
+// TestWithReplay_TopicScopedDedupKeepsSameIDOnOtherTopic verifies that a
+// replayed ID is deduplicated only on the topic it was replayed from. A live
+// event on another topic, or a global event, may legitimately carry the same
+// ID and must still be delivered.
+func TestWithReplay_TopicScopedDedupKeepsSameIDOnOtherTopic(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := newTestRedisClient(t, mr.Addr())
+	replayer := NewReplayer(client, ReplayerConfig{
+		StreamKey: "cross-topic-dedup",
+		Topic:     "news",
+	})
+	alreadySeen := replayer.Store(zsse.Event{Data: []byte("seen")})
+	history := replayer.Store(zsse.Event{Data: []byte("history")})
+
+	sub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "sub"})
+	pub := newTestBroadcaster(t, newTestRedisClient(t, mr.Addr()), Config{InstanceID: "pub"})
+
+	req := httptest.NewRequest(http.MethodGet, "/events", nil)
+	req.Header.Set(httpx.HeaderLastEventId, alreadySeen.ID)
+	rec := newSyncRecorder()
+
+	stream, err := sub.WithReplay(rec, req, replayer, "news", "sports")
+	if err != nil {
+		t.Fatalf("WithReplay: %v", err)
+	}
+	defer func() {
+		sub.Unregister(context.Background(), stream)
+		_ = stream.Close()
+	}()
+
+	// Both events reuse the ID of the replayed news event. Neither was part of
+	// the scoped replay, so both must be delivered.
+	pub.BroadcastTo(context.Background(), "sports", zsse.Event{
+		ID:   history.ID,
+		Data: []byte("sports-collision"),
+	})
+	pub.Broadcast(context.Background(), zsse.Event{
+		ID:   history.ID,
+		Data: []byte("global-collision"),
+	})
+
+	// The same ID on the replay's own topic remains a duplicate. A fresh event
+	// published afterwards is the ordering fence that proves the duplicate was
+	// handled.
+	pub.BroadcastTo(context.Background(), "news", history)
+	fresh := replayer.Store(zsse.Event{Data: []byte("fresh")})
+	pub.BroadcastTo(context.Background(), "news", fresh)
+
+	waitFor(t, 2*time.Second, func() bool {
+		body := rec.BodyString()
+		return strings.Contains(body, "data: sports-collision") &&
+			strings.Contains(body, "data: global-collision") &&
+			strings.Contains(body, "data: fresh")
+	}, "events after the scoped replay")
+
+	body := rec.BodyString()
+	for _, want := range []string{"sports-collision", "global-collision", "fresh"} {
+		if got := strings.Count(body, "data: "+want); got != 1 {
+			t.Fatalf("%s delivered %d times, want 1\n%s", want, got, body)
+		}
+	}
+	if got := strings.Count(body, "data: history"); got != 1 {
+		t.Fatalf("history delivered %d times after a same-topic rebroadcast, want 1\n%s", got, body)
 	}
 }
 

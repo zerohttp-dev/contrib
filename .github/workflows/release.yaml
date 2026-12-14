@@ -7,9 +7,13 @@ name: release
 on:
   push:
     tags:
-      - '*/v*.*.*'
-      - '*/*/v*.*.*'
-      - '*/*/*/v*.*.*'
+      # '**' matches any characters, including '/', so this covers module tags
+      # at any directory depth (for example middleware/tracer/otel/otlp/v2.0.0).
+      # The literal '/' before the version still requires a module path, so a
+      # root tag such as v2.0.0 and non-version tags do not trigger the
+      # workflow. The Resolve module step rejects version-shaped tags that do
+      # not point at a directory containing go.mod.
+      - '**/v*.*.*'
   workflow_dispatch:
     inputs:
       tag:

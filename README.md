@@ -66,6 +66,8 @@ examples/     # One module with runnable examples
 
 Every leaf directory under `extensions/`, `middleware/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
 
+Redis-backed modules default to constant `zerohttp:<module>:` key and channel namespaces. Applications that share a Redis database must set each store's prefix (`KeyPrefix`) and, for `sse/redis`, both `ChannelPrefix` and `StreamKey`; otherwise their cache entries, idempotency records, rate-limit buckets, Pub/Sub messages, and stream entries collide. See each module's package documentation for details.
+
 ## Development
 
 Go 1.27 or newer is required. While zerohttp v2 is unreleased, the modules build against a local core checkout. Clone both repositories side by side:

@@ -23,11 +23,19 @@
 // connections, is safe to call from OnError or hub callbacks, and does not wait
 // for the subscriber goroutine to exit.
 //
-// ChannelPrefix defaults to "zerohttp:sse:" and namespaces an application on a
-// shared Redis instance; NoPrefix disables it. Topics are trusted identifiers:
-// they are used verbatim as Redis channel suffixes. Do not derive a topic from
-// untrusted input without authorizing it first, and include a tenant identifier
-// in the topic or a per-tenant prefix when topics span tenants.
+// ChannelPrefix defaults to "zerohttp:sse:" and namespaces Pub/Sub channels
+// for an application on a shared Redis instance; NoPrefix disables the channel
+// prefix. The Redis Stream uses a separate namespace: ReplayerConfig.StreamKey
+// defaults to "zerohttp:sse:events" and ChannelPrefix does not affect it. Two
+// applications that share a Redis database with these defaults collide on both
+// Pub/Sub channels and stream entries, so one application can receive another's
+// events and both share stream trimming. Set ChannelPrefix and StreamKey to
+// application-specific values when Redis is shared, or use NoPrefix with a
+// dedicated database. NoPrefix affects Pub/Sub channels only. Topics are
+// trusted identifiers: they are used verbatim as Redis channel suffixes. Do not
+// derive a topic from untrusted input without authorizing it first, and include
+// a tenant identifier in the topic or a per-tenant prefix when topics span
+// tenants.
 //
 // Replayer stores events in a Redis Stream so a reconnecting client can replay
 // events after its Last-Event-ID. Pub/Sub is lossy, so store an event before
@@ -40,9 +48,10 @@
 // byte limits, including full-history requests for Last-Event-ID 0-0. An
 // unscoped replay deduplicates ordered Redis stream IDs by high-water mark;
 // other IDs, and every ID in a topic-scoped replay, use a bounded recent
-// window whose size is set by MaxReplayDedupIDs. A topic-scoped replay never
-// suppresses events on another topic, so a live event that raced with the
-// replay is delivered even when its ID is older than replayed history. Replay
+// window whose size is set by MaxReplayDedupIDs. Duplicate suppression is
+// tracked per topic: a topic-scoped replay never suppresses events on another
+// topic, including live events that arrive after replay finishes, so a live
+// event is delivered even when its ID matches replayed history. Replay
 // ends at the newest stream entry present when it starts, so events appended
 // during replay are delivered live instead of extending catch-up. An invalid
 // Last-Event-ID returns an error before the SSE response is committed. When
@@ -59,7 +68,8 @@
 // subscription topics. MaxLen is stream-wide: when topic-scoped replayers share
 // a stream, a busy topic can evict another topic's entries. Stream operations
 // are bounded by OperationTimeout, replay history is read in bounded pages and
-// capped by MaxReplayEvents and MaxReplayBytes, and oversized events are
+// capped by MaxReplayEvents and MaxReplayBytes, which count every entry the
+// replay processes, including skipped entries, and oversized events are
 // rejected at Store time and skipped during Replay.
 // When WriteTimeout is positive, the ResponseWriter must support write
 // deadlines; wrappers around the standard writer must implement Unwrap to

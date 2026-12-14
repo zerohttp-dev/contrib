@@ -3,6 +3,8 @@ package tracer
 import (
 	"context"
 	"errors"
+	"net/url"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -118,7 +120,7 @@ func toOtelAttributes(attrs []trace.Attribute) []attribute.KeyValue {
 func toOtelAttribute(attr trace.Attribute) attribute.KeyValue {
 	switch v := attr.Value.(type) {
 	case string:
-		return attribute.String(attr.Key, v)
+		return attribute.String(attr.Key, redactAttribute(attr.Key, v))
 	case int:
 		return attribute.Int(attr.Key, v)
 	case int64:
@@ -130,6 +132,121 @@ func toOtelAttribute(attr trace.Attribute) attribute.KeyValue {
 	default:
 		return attribute.String(attr.Key, "")
 	}
+}
+
+const redactedQueryValue = "REDACTED"
+
+// sensitiveQueryParameters are query parameter names whose values carry
+// credentials. The set mirrors the core tracer's signature parameters and adds
+// common API key and token spellings that core releases do not cover. The
+// check is case-insensitive.
+var sensitiveQueryParameters = map[string]struct{}{
+	"access_token":         {},
+	"api_key":              {},
+	"apikey":               {},
+	"id_token":             {},
+	"refresh_token":        {},
+	"sig":                  {},
+	"signature":            {},
+	"token":                {},
+	"x-amz-credential":     {},
+	"x-amz-security-token": {},
+	"x-amz-signature":      {},
+	"x-hmac-credential":    {},
+	"x-hmac-signature":     {},
+}
+
+// isRequestTargetAttribute reports whether key carries a request URI whose
+// query values may hold credentials. It covers the core tracer's
+// "http.target" attribute and the common OpenTelemetry URL conventions.
+func isRequestTargetAttribute(key string) bool {
+	switch strings.ToLower(key) {
+	case "http.target", "http.url", "url.full":
+		return true
+	default:
+		return false
+	}
+}
+
+// redactAttribute masks credential-carrying query parameters before an
+// attribute is exported. Core's tracer redacts its own list, but this adapter
+// must also cover attributes set directly by application instrumentation and
+// credentials such as api_key, apikey, and token that older core releases do
+// not redact.
+func redactAttribute(key, value string) string {
+	switch strings.ToLower(key) {
+	case "url.query":
+		return redactQuery(value)
+	default:
+		if isRequestTargetAttribute(key) {
+			return redactTarget(value)
+		}
+		return value
+	}
+}
+
+// redactTarget redacts sensitive query parameter values in a request target or
+// URL. A malformed query is reduced to its path, matching the core tracer, so
+// a partially parsed secret cannot leak. Values without sensitive parameters
+// are returned unchanged.
+func redactTarget(raw string) string {
+	base, query, fragment := splitTarget(raw)
+	if query == "" {
+		return raw
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return base + fragment
+	}
+	if !redactValues(values) {
+		return raw
+	}
+	return base + "?" + values.Encode() + fragment
+}
+
+// redactQuery redacts sensitive values in a bare query string, such as the
+// OpenTelemetry url.query attribute.
+func redactQuery(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return redactedQueryValue
+	}
+	if !redactValues(values) {
+		return raw
+	}
+	return values.Encode()
+}
+
+// redactValues replaces every sensitive value in values and reports whether
+// anything changed.
+func redactValues(values url.Values) bool {
+	changed := false
+	for key := range values {
+		if _, ok := sensitiveQueryParameters[strings.ToLower(key)]; !ok {
+			continue
+		}
+		values[key] = []string{redactedQueryValue}
+		changed = true
+	}
+	return changed
+}
+
+// splitTarget splits raw into its pre-query part, query, and fragment. It
+// accepts a request target, a full URL, or a bare query string.
+func splitTarget(raw string) (base, query, fragment string) {
+	base = raw
+	if before, after, ok := strings.Cut(raw, "?"); ok {
+		base, query = before, after
+	}
+	if i := strings.IndexByte(query, '#'); i >= 0 {
+		fragment, query = query[i:], query[:i]
+	} else if i := strings.IndexByte(base, '#'); i >= 0 {
+		fragment, base = base[i:], base[:i]
+	}
+	return base, query, fragment
 }
 
 func toOtelCode(code trace.Code) codes.Code {

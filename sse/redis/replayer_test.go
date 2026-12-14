@@ -795,3 +795,96 @@ func TestReplayer_ReplayLimitsDisabled(t *testing.T) {
 		t.Fatalf("replayed %d events, want 2", count)
 	}
 }
+
+// TestReplayer_ReplayBudgetChargesSkippedEntries verifies that entries the
+// replayer skips still consume the replay work budget. Otherwise a stream
+// full of other-topic or oversized entries could be iterated without bound
+// while nothing is sent to the client.
+func TestReplayer_ReplayBudgetChargesSkippedEntries(t *testing.T) {
+	t.Run("other topic events count toward MaxReplayEvents", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		client := newTestRedisClient(t, mr.Addr())
+		writer := NewReplayer(client, ReplayerConfig{
+			StreamKey: "scan-topic-events",
+			Topic:     "sports",
+		})
+		for range 5 {
+			writer.Store(zsse.Event{Data: []byte("sports")})
+		}
+
+		reader := NewReplayer(client, ReplayerConfig{
+			StreamKey:       "scan-topic-events",
+			Topic:           "news",
+			MaxReplayEvents: 2,
+			MaxReplayBytes:  -1,
+		})
+		count, err := reader.Replay("", func(zsse.Event) error {
+			t.Fatal("an other-topic entry was sent")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "MaxReplayEvents") {
+			t.Fatalf("Replay error = %v, want MaxReplayEvents limit", err)
+		}
+		if count != 0 {
+			t.Fatalf("count = %d, want 0", count)
+		}
+	})
+
+	t.Run("oversized events count toward MaxReplayEvents", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		client := newTestRedisClient(t, mr.Addr())
+		writer := NewReplayer(client, ReplayerConfig{
+			StreamKey:     "scan-size-events",
+			MaxEventBytes: -1,
+		})
+		for range 5 {
+			writer.Store(zsse.Event{Data: bytes.Repeat([]byte("x"), 300)})
+		}
+
+		reader := NewReplayer(client, ReplayerConfig{
+			StreamKey:       "scan-size-events",
+			MaxEventBytes:   100,
+			MaxReplayEvents: 2,
+			MaxReplayBytes:  -1,
+		})
+		count, err := reader.Replay("", func(zsse.Event) error {
+			t.Fatal("an oversized entry was sent")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "MaxReplayEvents") {
+			t.Fatalf("Replay error = %v, want MaxReplayEvents limit", err)
+		}
+		if count != 0 {
+			t.Fatalf("count = %d, want 0", count)
+		}
+	})
+
+	t.Run("other topic events count toward MaxReplayBytes", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		client := newTestRedisClient(t, mr.Addr())
+		writer := NewReplayer(client, ReplayerConfig{
+			StreamKey: "scan-topic-bytes",
+			Topic:     "sports",
+		})
+		for range 5 {
+			writer.Store(zsse.Event{Data: bytes.Repeat([]byte("x"), 200)})
+		}
+
+		reader := NewReplayer(client, ReplayerConfig{
+			StreamKey:       "scan-topic-bytes",
+			Topic:           "news",
+			MaxReplayEvents: -1,
+			MaxReplayBytes:  300,
+		})
+		count, err := reader.Replay("", func(zsse.Event) error {
+			t.Fatal("an other-topic entry was sent")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "MaxReplayBytes") {
+			t.Fatalf("Replay error = %v, want MaxReplayBytes limit", err)
+		}
+		if count != 0 {
+			t.Fatalf("count = %d, want 0", count)
+		}
+	})
+}
