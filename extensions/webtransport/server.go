@@ -4,9 +4,11 @@ package webtransport
 import (
 	"crypto/tls"
 	"slices"
+	"time"
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
+	zh "go.zerohttp.dev/zerohttp/v2"
 	zautocert "go.zerohttp.dev/zerohttp/v2/extensions/autocert"
 	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 	zwebtransport "go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
@@ -31,11 +33,31 @@ func New(h3Server *http3.Server) *Server {
 	if h3Server == nil {
 		panic("webtransport: h3Server cannot be nil")
 	}
+	if h3Server.ReadHeaderTimeout <= 0 {
+		h3Server.ReadHeaderTimeout = zh.DefaultReadHeaderTimeout
+	}
+	if h3Server.IdleTimeout <= 0 {
+		h3Server.IdleTimeout = zh.DefaultIdleTimeout
+	}
+	if h3Server.MaxHeaderBytes <= 0 {
+		h3Server.MaxHeaderBytes = zh.DefaultMaxHeaderBytes
+	}
 	return &Server{
 		Server: &webtransport.Server{
 			H3: h3Server,
 		},
 	}
+}
+
+// SetLimits applies the HTTPS server's effective header and idle limits to the
+// underlying HTTP/3 server, so WebTransport enforces the same bounds as TCP.
+func (s *Server) SetLimits(readHeaderTimeout, idleTimeout time.Duration, maxHeaderBytes int) {
+	if s.H3 == nil {
+		return
+	}
+	s.H3.ReadHeaderTimeout = readHeaderTimeout
+	s.H3.IdleTimeout = idleTimeout
+	s.H3.MaxHeaderBytes = maxHeaderBytes
 }
 
 // ListenAndServe starts the WebTransport server using its existing TLS

@@ -138,7 +138,7 @@ func TestBroadcaster_Metrics_ReplayOverflow(t *testing.T) {
 	req.Header.Set(httpx.HeaderLastEventId, "1-0")
 	rec := newSyncRecorder()
 
-	hook := replayHook{inner: noReplay{}, during: func() {
+	hook := replayHook{inner: noReplay{}, topic: "news", during: func() {
 		pub.BroadcastTo(context.Background(), "news", zsse.Event{
 			Data: bytes.Repeat([]byte("x"), 1024),
 		})

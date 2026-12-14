@@ -411,6 +411,19 @@ func (c *replayFilterConn) Send(event zsse.Event) error {
 	if c.tracker.duplicate(event.ID) {
 		return nil
 	}
+	if c.writeTimeout > 0 {
+		// The core SSE connection has its own configured write timeout and a
+		// deadline-aware send path, so an external deadline here would clear
+		// http.Server.WriteTimeout after the write.
+		if _, ok := c.Connection.(interface{ SetWriteTimeout(time.Duration) }); ok {
+			return c.Connection.Send(event)
+		}
+		if sender, ok := c.Connection.(interface {
+			SendWithTimeout(zsse.Event, time.Duration) error
+		}); ok {
+			return sender.SendWithTimeout(event, c.writeTimeout)
+		}
+	}
 	if c.writeTimeout > 0 && c.w != nil {
 		rc := http.NewResponseController(c.w)
 		if err := rc.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err == nil {
@@ -418,6 +431,16 @@ func (c *replayFilterConn) Send(event zsse.Event) error {
 		}
 	}
 	return c.Connection.Send(event)
+}
+
+// setStreamWriteTimeout applies timeout to connections that expose
+// SetWriteTimeout. The interface is local so this module also builds against
+// core releases that predate the method; replayFilterConn falls back to
+// SendWithTimeout for those connections.
+func setStreamWriteTimeout(conn zsse.Connection, timeout time.Duration) {
+	if setter, ok := any(conn).(interface{ SetWriteTimeout(time.Duration) }); ok {
+		setter.SetWriteTimeout(timeout)
+	}
 }
 
 // subRetryState tracks a failed topic subscription command that is retried
@@ -1213,7 +1236,12 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 			return nil, errors.New("sse/redis: Last-Event-ID header present but no replayer configured")
 		}
 		if scoped, ok := replayer.(TopicReplayer); ok {
-			if topic := scoped.ReplayTopic(); topic != "" && !slices.Contains(topics, topic) {
+			topic := scoped.ReplayTopic()
+			if topic == "" && len(topics) > 0 {
+				return nil, errors.New(
+					"sse/redis: replayer replays every topic and cannot be scoped to the requested topics")
+			}
+			if topic != "" && !slices.Contains(topics, topic) {
 				return nil, fmt.Errorf(
 					"sse/redis: replayer is scoped to topic %q, which is not one of the subscription topics",
 					topic,
@@ -1248,6 +1276,11 @@ func (b *Broadcaster) WithReplay(w http.ResponseWriter, r *http.Request, replaye
 	if err != nil {
 		return nil, err
 	}
+	// Apply the broadcaster's write bound to the connection so replay sends,
+	// catch-up sends, and later heartbeats all use the same deadline. The
+	// setter is optional so this module also builds against core releases
+	// without it; replayFilterConn falls back to SendWithTimeout.
+	setStreamWriteTimeout(stream, b.hub.WriteTimeout)
 	b.mu.Lock()
 	closed := b.closed
 	b.mu.Unlock()
@@ -1494,6 +1527,14 @@ func (b *Broadcaster) resumeAfterReplay(w http.ResponseWriter, conn zsse.Connect
 func (b *Broadcaster) sendDuringReplay(w http.ResponseWriter, conn zsse.Connection, event zsse.Event) error {
 	if b.hub.WriteTimeout <= 0 {
 		return conn.Send(event)
+	}
+	// The core SSE implementation applies the timeout itself, so it never
+	// overwrites a deadline with a longer one. Custom connections keep the
+	// explicit deadline and fail closed when they cannot honor it.
+	if sender, ok := conn.(interface {
+		SendWithTimeout(zsse.Event, time.Duration) error
+	}); ok {
+		return sender.SendWithTimeout(event, b.hub.WriteTimeout)
 	}
 	rc := http.NewResponseController(w)
 	if err := rc.SetWriteDeadline(time.Now().Add(b.hub.WriteTimeout)); err != nil {
@@ -1749,7 +1790,6 @@ func (b *Broadcaster) handle(msg *redis.Message) {
 // hub, so they are appended here and later flushed by resumeAfterReplay.
 func (b *Broadcaster) deliverLocal(ctx context.Context, topic string, event zsse.Event) {
 	b.replayMu.RLock()
-	defer b.replayMu.RUnlock()
 
 	// Most broadcasts have no connection catching up, so skip b.mu and the
 	// held scan entirely in that case.
@@ -1788,7 +1828,11 @@ func (b *Broadcaster) deliverLocal(ctx context.Context, topic string, event zsse
 		b.updateReplayBufferGauge()
 		b.mu.Unlock()
 	}
+	b.replayMu.RUnlock()
 
+	// Hub delivery can block on a stalled client for the configured write
+	// timeout. It must not hold replayMu, or one slow subscriber would freeze
+	// reconnects and later broadcasts for the whole instance.
 	if topic == "" {
 		b.hub.Broadcast(ctx, event)
 	} else {

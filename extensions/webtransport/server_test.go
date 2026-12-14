@@ -20,6 +20,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	zh "go.zerohttp.dev/zerohttp/v2"
 	zhttp3 "go.zerohttp.dev/zerohttp/v2/extensions/http3"
 	"go.zerohttp.dev/zerohttp/v2/extensions/webtransport"
 	"go.zerohttp.dev/zerohttp/v2/zhtest"
@@ -351,4 +352,17 @@ func closeAndWait(t *testing.T, s *Server, done <-chan error) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for ListenAndServeTLS to return")
 	}
+}
+
+func TestNew_SetsDefaultHTTP3Limits(t *testing.T) {
+	h3Server := &http3.Server{}
+	s := New(h3Server)
+	zhtest.AssertEqual(t, zh.DefaultReadHeaderTimeout, h3Server.ReadHeaderTimeout)
+	zhtest.AssertEqual(t, zh.DefaultIdleTimeout, h3Server.IdleTimeout)
+	zhtest.AssertEqual(t, zh.DefaultMaxHeaderBytes, h3Server.MaxHeaderBytes)
+
+	s.SetLimits(2*time.Second, 3*time.Second, 4<<10)
+	zhtest.AssertEqual(t, 2*time.Second, h3Server.ReadHeaderTimeout)
+	zhtest.AssertEqual(t, 3*time.Second, h3Server.IdleTimeout)
+	zhtest.AssertEqual(t, 4<<10, h3Server.MaxHeaderBytes)
 }
