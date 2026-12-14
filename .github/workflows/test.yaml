@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         go-version: [ '1.27.x' ]
-        os: [ macos-latest, ubuntu-latest ]
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
         module: ${{ fromJson(needs.find-modules.outputs.modules) }}
     runs-on: ${{ matrix.os }}
     permissions:
