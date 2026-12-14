@@ -75,6 +75,41 @@ func TestReplayer_StoreAndReplay(t *testing.T) {
 	}
 }
 
+func TestReplayer_ReplayAdvancesWithPageSizeOne(t *testing.T) {
+	mr := miniredis.RunT(t)
+	// A MaxEventBytes above replayPageBytes makes pageSize return 1.
+	r, _ := newTestReplayer(t, mr.Addr(), ReplayerConfig{MaxEventBytes: 8 << 20})
+
+	first := r.Store(zsse.Event{Name: "one", Data: []byte("1")})
+	r.Store(zsse.Event{Name: "two", Data: []byte("2")})
+	r.Store(zsse.Event{Name: "three", Data: []byte("3")})
+	if got := r.pageSize(); got != 1 {
+		t.Fatalf("pageSize() = %d, want 1 for this test", got)
+	}
+
+	type result struct {
+		count int
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		count, err := r.Replay(first.ID, func(zsse.Event) error { return nil })
+		done <- result{count: count, err: err}
+	}()
+
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("Replay: %v", got.err)
+		}
+		if got.count != 2 {
+			t.Fatalf("Replay returned %d events, want 2", got.count)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Replay did not return; pagination did not advance")
+	}
+}
+
 func TestReplayer_TopicScoping(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := newTestRedisClient(t, mr.Addr())

@@ -251,9 +251,12 @@ func capKey(key string, max int) string {
 	return hashed
 }
 
-// key returns the Redis key for an algorithm and rate-limit key.
-func (s *Store) key(kind, key string) string {
-	return capKey(joinPrefix(s.keyPrefix, kind+":"+key), s.maxKeyLength)
+// key returns the Redis key for an algorithm, policy, and rate-limit key.
+func (s *Store) key(kind string, limit zratelimit.Limit, key string) string {
+	// Include the rate and window so middleware instances that share a store
+	// cannot share, refill, or reset each other's buckets.
+	policy := fmt.Sprintf("%s:%d:%d", kind, limit.Rate, limit.Window.Milliseconds())
+	return capKey(joinPrefix(s.keyPrefix, policy+":"+key), s.maxKeyLength)
 }
 
 // CheckAndRecord implements the Store interface using Redis.
@@ -306,7 +309,7 @@ func scriptValues(result any, want int) ([]int64, error) {
 // checkTokenBucket implements the token bucket algorithm using a Lua script
 // for atomic operations. Supports burst by accumulating unused tokens.
 func (s *Store) checkTokenBucket(ctx context.Context, req zratelimit.CheckRequest) (zratelimit.CheckResult, error) {
-	redisKey := s.key("tb", req.Key)
+	redisKey := s.key("tb", req.Limit, req.Key)
 	capacity := float64(req.Limit.Rate)
 	refillRate := capacity / req.Limit.Window.Seconds() // tokens per second
 
@@ -329,7 +332,7 @@ func (s *Store) checkTokenBucket(ctx context.Context, req zratelimit.CheckReques
 // checkFixedWindow implements the fixed window counter algorithm.
 // Uses INCR with EXPIRE for atomic counter operations.
 func (s *Store) checkFixedWindow(ctx context.Context, req zratelimit.CheckRequest) (zratelimit.CheckResult, error) {
-	redisKey := s.key("fw", req.Key)
+	redisKey := s.key("fw", req.Limit, req.Key)
 	windowMs := req.Limit.Window.Milliseconds()
 
 	result, err := s.client.Eval(ctx, fixedWindowScript, []string{redisKey}, windowMs).Result()
@@ -358,7 +361,7 @@ func (s *Store) checkFixedWindow(ctx context.Context, req zratelimit.CheckReques
 // checkSlidingWindow implements the sliding window algorithm using Redis sorted sets.
 // Tracks individual request timestamps for precise rate limiting.
 func (s *Store) checkSlidingWindow(ctx context.Context, req zratelimit.CheckRequest) (zratelimit.CheckResult, error) {
-	redisKey := s.key("sw", req.Key)
+	redisKey := s.key("sw", req.Limit, req.Key)
 	member := fmt.Sprintf("%s:%d", s.memberPrefix, s.seq.Add(1))
 
 	result, err := s.client.Eval(ctx, slidingWindowScript, []string{redisKey},
