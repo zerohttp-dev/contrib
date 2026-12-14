@@ -18,7 +18,7 @@ require (
 	go.zerohttp.dev/contrib/middleware/idempotency/redis/v2 v2.0.0-rc.5
 	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0-rc.5
 	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0-rc.5
+	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0-rc.6
 	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0-rc.5
 	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0-rc.5
 	go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.4
