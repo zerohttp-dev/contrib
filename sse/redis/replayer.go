@@ -341,10 +341,16 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 
 	count := 0
 	sentBytes := 0
-	pageSize := r.pageSize()
+	fetchSize := r.pageSize()
+	if fetchSize < 2 {
+		// XRANGE includes start. With a page size of 1 every page would return
+		// the entry at start again, so fetch one extra entry to guarantee
+		// progress past it.
+		fetchSize = 2
+	}
 	for {
 		ctx, cancel := r.operationContext()
-		messages, err := r.client.XRangeN(ctx, r.key, start, tail, pageSize).Result()
+		messages, err := r.client.XRangeN(ctx, r.key, start, tail, fetchSize).Result()
 		cancel()
 		if err != nil {
 			r.incReplayErrors()
@@ -414,7 +420,7 @@ func (r *Replayer) Replay(afterID string, send func(zsse.Event) error) (int, err
 			r.incReplayed()
 		}
 
-		if len(messages) < int(pageSize) || messages[len(messages)-1].ID == tail {
+		if len(messages) < int(fetchSize) || messages[len(messages)-1].ID == tail {
 			break
 		}
 		start = messages[len(messages)-1].ID

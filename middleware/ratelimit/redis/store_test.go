@@ -305,10 +305,11 @@ func TestStore_KeyPrefix(t *testing.T) {
 	}
 	store := New(client)
 
-	_, err := check(t, store, "user-123", time.Now(), testLimit(ratelimit.SlidingWindow))
+	limit := testLimit(ratelimit.SlidingWindow)
+	_, err := check(t, store, "user-123", time.Now(), limit)
 
 	zhtest.AssertNoError(t, err)
-	zhtest.AssertEqual(t, defaultKeyPrefix+"sw:user-123", capturedKey)
+	zhtest.AssertEqual(t, fmt.Sprintf("%ssw:%d:%d:user-123", defaultKeyPrefix, limit.Rate, limit.Window.Milliseconds()), capturedKey)
 }
 
 func TestStore_TokenBucket_KeyPrefix(t *testing.T) {
@@ -323,10 +324,11 @@ func TestStore_TokenBucket_KeyPrefix(t *testing.T) {
 	}
 	store := New(client)
 
-	_, err := check(t, store, "user-123", time.Now(), testLimit(ratelimit.TokenBucket))
+	limit := testLimit(ratelimit.TokenBucket)
+	_, err := check(t, store, "user-123", time.Now(), limit)
 
 	zhtest.AssertNoError(t, err)
-	zhtest.AssertEqual(t, defaultKeyPrefix+"tb:user-123", capturedKey)
+	zhtest.AssertEqual(t, fmt.Sprintf("%stb:%d:%d:user-123", defaultKeyPrefix, limit.Rate, limit.Window.Milliseconds()), capturedKey)
 }
 
 func TestStore_FixedWindow_Allowed(t *testing.T) {
@@ -400,10 +402,11 @@ func TestStore_FixedWindow_KeyPrefix(t *testing.T) {
 	}
 	store := New(client)
 
-	_, err := check(t, store, "user-123", time.Now(), testLimit(ratelimit.FixedWindow))
+	limit := testLimit(ratelimit.FixedWindow)
+	_, err := check(t, store, "user-123", time.Now(), limit)
 
 	zhtest.AssertNoError(t, err)
-	zhtest.AssertEqual(t, defaultKeyPrefix+"fw:user-123", capturedKey)
+	zhtest.AssertEqual(t, fmt.Sprintf("%sfw:%d:%d:user-123", defaultKeyPrefix, limit.Rate, limit.Window.Milliseconds()), capturedKey)
 }
 
 func TestStore_ImplementsInterface(t *testing.T) {
@@ -447,19 +450,51 @@ func TestStore_NoPrefix(t *testing.T) {
 	}
 	store := New(client, Config{NoPrefix: true})
 
-	_, err := check(t, store, "user-123", time.Now(), testLimit(ratelimit.SlidingWindow))
+	limit := testLimit(ratelimit.SlidingWindow)
+	_, err := check(t, store, "user-123", time.Now(), limit)
 	zhtest.AssertNoError(t, err)
-	zhtest.AssertEqual(t, "sw:user-123", capturedKey)
+	zhtest.AssertEqual(t, fmt.Sprintf("sw:%d:%d:user-123", limit.Rate, limit.Window.Milliseconds()), capturedKey)
 }
 
 func TestStore_KeyLengthCap(t *testing.T) {
 	store := New(&mockRedisClient{}, Config{MaxKeyLength: minKeyLength})
 
 	longKey := strings.Repeat("a", 100)
-	key := store.key("sw", longKey)
+	limit := testLimit(ratelimit.SlidingWindow)
+	key := store.key("sw", limit, longKey)
 	zhtest.AssertTrue(t, len(key) <= minKeyLength)
-	zhtest.AssertEqual(t, key, store.key("sw", longKey))
-	zhtest.AssertNotEqual(t, key, store.key("sw", longKey+"b"))
+	zhtest.AssertEqual(t, key, store.key("sw", limit, longKey))
+	zhtest.AssertNotEqual(t, key, store.key("sw", limit, longKey+"b"))
+}
+
+func TestStore_PoliciesUseSeparateKeys(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = client.Close() }()
+
+	store := New(client)
+	ctx := context.Background()
+	start := time.Now().UTC()
+	mr.SetTime(start)
+
+	strict := ratelimit.Limit{Rate: 5, Window: time.Hour, Algorithm: ratelimit.TokenBucket}
+	lax := ratelimit.Limit{Rate: 100, Window: time.Minute, Algorithm: ratelimit.TokenBucket}
+	check := func(limit ratelimit.Limit) bool {
+		t.Helper()
+		result, err := store.CheckAndRecord(ctx, ratelimit.CheckRequest{Key: "ip", Now: start, Limit: limit})
+		zhtest.AssertNoError(t, err)
+		return result.Allowed
+	}
+
+	for i := 0; i < strict.Rate; i++ {
+		zhtest.AssertTrue(t, check(strict))
+	}
+	zhtest.AssertFalse(t, check(strict))
+
+	// A lax limiter on the same key must not refill the strict bucket.
+	mr.FastForward(6 * time.Second)
+	zhtest.AssertTrue(t, check(lax))
+	zhtest.AssertFalse(t, check(strict))
 }
 
 func TestStore_TokenBucket_ResetAndTTLWithRealScript(t *testing.T) {
@@ -471,8 +506,8 @@ func TestStore_TokenBucket_ResetAndTTLWithRealScript(t *testing.T) {
 	ctx := context.Background()
 	start := time.Now().UTC()
 	mr.SetTime(start)
-	key := defaultKeyPrefix + "tb:user"
 	limit := ratelimit.Limit{Rate: 5, Window: time.Minute, Algorithm: ratelimit.TokenBucket}
+	key := fmt.Sprintf("%stb:%d:%d:user", defaultKeyPrefix, limit.Rate, limit.Window.Milliseconds())
 
 	checkAt := func(now time.Time) ratelimit.CheckResult {
 		t.Helper()
