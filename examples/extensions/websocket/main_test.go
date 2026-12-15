@@ -29,6 +29,11 @@ func TestEcho(t *testing.T) {
 		}
 		t.Fatalf("dial websocket: %v", err)
 	}
+	// On a successful dial gorilla replaces the handshake body with an empty
+	// reader, so closing it does not affect the connection.
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	defer func() { _ = conn.Close() }()
 
 	if err := conn.WriteMessage(websocket.TextMessage, []byte("hello")); err != nil {
