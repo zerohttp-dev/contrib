@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/quic-go/quic-go v0.66.0
 	github.com/quic-go/webtransport-go v0.14.0
-	go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.4
+	go.zerohttp.dev/zerohttp/v2 v2.0.0
 )
 
 require (

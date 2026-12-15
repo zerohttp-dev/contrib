@@ -1,4 +1,4 @@
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
-go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.4 h1:HcDB0D/U/KzmJoOdr5R55mO0Blk94mzk7zq8usEduTg=
-go.zerohttp.dev/zerohttp/v2 v2.0.0-rc.4/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
+go.zerohttp.dev/zerohttp/v2 v2.0.0 h1:vrD3BNbPicbHiZCf+dpUBjLOwm2/ucIMyWWSBMoK878=
+go.zerohttp.dev/zerohttp/v2 v2.0.0/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
