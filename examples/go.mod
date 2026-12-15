@@ -13,20 +13,20 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
-	go.zerohttp.dev/contrib/extensions/autocert/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/extensions/http3/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/compress/zstd/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/idempotency/redis/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0-rc.6
-	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0-rc.5
-	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0-rc.5
+	go.zerohttp.dev/contrib/extensions/autocert/v2 v2.0.0
+	go.zerohttp.dev/contrib/extensions/http3/v2 v2.0.0
+	go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0
+	go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/compress/zstd/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/idempotency/redis/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0
+	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0
+	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0
+	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0
 	go.zerohttp.dev/zerohttp/v2 v2.0.0
 	golang.org/x/crypto v0.61.0
 )
