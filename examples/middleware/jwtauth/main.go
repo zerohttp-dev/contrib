@@ -18,24 +18,11 @@ import (
 )
 
 func main() {
-	app := zh.New()
-
-	// Create a symmetric key for HS256. Load the key from JWT_SECRET; set it
-	// to a random value of at least 32 bytes for local development and never
-	// commit a real secret.
-	rawKey := []byte(os.Getenv("JWT_SECRET"))
-	if len(rawKey) < 32 {
+	// Load the signing key from JWT_SECRET. Set it to a random value of at
+	// least 32 bytes for local development and never commit a real secret.
+	secret := []byte(os.Getenv("JWT_SECRET"))
+	if len(secret) < 32 {
 		log.Fatal("JWT_SECRET must be set to a random value of at least 32 bytes")
-	}
-	key, err := jwk.Import(rawKey)
-	if err != nil {
-		log.Fatalf("failed to import key: %s", err)
-	}
-
-	keySet := jwk.NewSet()
-	err = keySet.AddKey(key)
-	if err != nil {
-		log.Fatalf("failed to add key: %s", err)
 	}
 
 	// Connect to Redis for token revocation storage
@@ -48,6 +35,26 @@ func main() {
 	defer cancel()
 	if err := redisClient.Ping(ctx).Err(); err != nil {
 		log.Fatalf("failed to connect to Redis: %s", err)
+	}
+
+	app, err := newApp(secret, redisClient)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(app.Start(context.Background()))
+}
+
+func newApp(secret []byte, redisClient *redis.Client) (*zh.Server, error) {
+	app := zh.New()
+
+	key, err := jwk.Import(secret)
+	if err != nil {
+		return nil, fmt.Errorf("failed to import key: %w", err)
+	}
+
+	keySet := jwk.NewSet()
+	if err := keySet.AddKey(key); err != nil {
+		return nil, fmt.Errorf("failed to add key: %w", err)
 	}
 
 	// Create TokenStore using lestrrat-go/jwx with Redis storage. Redis
@@ -63,16 +70,19 @@ func main() {
 	}
 	tokenStore, err := jwxjwtauth.NewTokenStore(cfg)
 	if err != nil {
-		log.Fatalf("failed to create token store: %s", err)
+		return nil, fmt.Errorf("failed to create token store: %w", err)
 	}
 
 	jwtCfg := zjwtauth.Config{
 		Store:           tokenStore,
 		RequiredClaims:  []string{"sub"},
-		ExcludedPaths:   []string{"/login"},
+		ExcludedPaths:   []string{"/login", "/auth/refresh", "/auth/logout"},
 		AccessTokenTTL:  15 * time.Minute,
 		RefreshTokenTTL: 7 * 24 * time.Hour,
 	}
+
+	// Authenticate all routes; ExcludedPaths keeps the public endpoints open.
+	app.Use(zjwtauth.New(jwtCfg))
 
 	// Public login endpoint
 	app.POST("/login", loginHandler(jwtCfg))
@@ -83,12 +93,9 @@ func main() {
 	// Logout endpoint
 	app.POST("/auth/logout", zjwtauth.LogoutTokenHandler(jwtCfg))
 
-	// Protected endpoints
-	app.Use(zjwtauth.New(jwtCfg))
-
 	app.GET("/api/profile", zh.HandlerFunc(profileHandler))
 
-	log.Fatal(app.Start(context.Background()))
+	return app, nil
 }
 
 func loginHandler(cfg zjwtauth.Config) zh.HandlerFunc {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,6 +12,10 @@ import (
 )
 
 func main() {
+	log.Fatal(newApp().Start(context.Background()))
+}
+
+func newApp() *zh.Server {
 	// CheckOrigin is left nil. gorilla/websocket then accepts same-origin
 	// requests only; do not override it to allow every origin unless the
 	// handler authenticates the connection independently.
@@ -73,5 +78,5 @@ func main() {
 		return nil
 	}))
 
-	log.Fatal(app.ListenAndServe())
+	return app
 }

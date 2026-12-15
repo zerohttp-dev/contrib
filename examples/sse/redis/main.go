@@ -16,13 +16,19 @@ import (
 )
 
 func main() {
+	client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+	defer func() { _ = client.Close() }()
+
+	app, cleanup := newApp(client)
+	defer cleanup()
+	log.Fatal(app.Start(context.Background()))
+}
+
+func newApp(client *redis.Client) (*zh.Server, func()) {
 	addr := os.Getenv("ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
-
-	client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
-	defer func() { _ = client.Close() }()
 
 	// The broadcaster is built before the app, so create the registry first and
 	// hand the same one to both through metrics.Config.Registry.
@@ -31,7 +37,7 @@ func main() {
 		ChannelPrefix: "example:sse:",
 		Metrics:       registry,
 	})
-	defer func() { _ = broadcaster.Close() }()
+	cleanup := func() { _ = broadcaster.Close() }
 
 	// Topic tags entries so several topic-scoped replayers can share one stream.
 	replayer := redissse.NewReplayer(client, redissse.ReplayerConfig{
@@ -118,5 +124,5 @@ func main() {
 		return err
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app, cleanup
 }

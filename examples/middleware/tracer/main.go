@@ -9,6 +9,7 @@ import (
 	otlpsetup "go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2"
 	zh "go.zerohttp.dev/zerohttp/v2"
 	ztracer "go.zerohttp.dev/zerohttp/v2/middleware/tracer"
+	"go.zerohttp.dev/zerohttp/v2/trace"
 )
 
 func main() {
@@ -29,7 +30,11 @@ func main() {
 		_ = shutdown(shutdownCtx)
 	}()
 
-	app := zh.New(zh.Config{Tracer: ztracer.Config{TracerField: tracerImpl}})
+	log.Fatal(newApp(tracerImpl).Start(ctx))
+}
+
+func newApp(t trace.Tracer) *zh.Server {
+	app := zh.New(zh.Config{Tracer: ztracer.Config{TracerField: t}})
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 		return zh.Render.JSON(w, http.StatusOK, map[string]string{"message": "Hello!"})
@@ -39,5 +44,5 @@ func main() {
 		return zh.Render.JSON(w, http.StatusInternalServerError, map[string]string{"error": "Oops"})
 	}))
 
-	log.Fatal(app.Start(ctx))
+	return app
 }

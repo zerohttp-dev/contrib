@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	redisratelimit "go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2"
 	zh "go.zerohttp.dev/zerohttp/v2"
+	"go.zerohttp.dev/zerohttp/v2/httpx"
 	zratelimit "go.zerohttp.dev/zerohttp/v2/middleware/ratelimit"
 )
 
@@ -25,6 +26,10 @@ func main() {
 		log.Fatalf("Failed to connect to Redis: %v\nMake sure Redis is running: docker run -d --name redis -p 6379:6379 redis:7-alpine", err)
 	}
 
+	log.Fatal(newApp(client).Start(context.Background()))
+}
+
+func newApp(client *redis.Client) *zh.Server {
 	// Create Redis-backed rate limit store using the contrib package. The
 	// middleware passes its Limit to the store on every request.
 	rate := 10
@@ -39,12 +44,13 @@ func main() {
 		Window:         window,
 		Algorithm:      zratelimit.SlidingWindow,
 		IncludeHeaders: new(true),
+		HeaderStyle:    zratelimit.HeaderStyleBoth,
 	}))
 
 	app.GET("/", zh.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		limit := w.Header().Get("RateLimit-Limit")
-		remaining := w.Header().Get("RateLimit-Remaining")
-		reset := w.Header().Get("RateLimit-Reset")
+		limit := w.Header().Get(httpx.HeaderXRateLimitLimit)
+		remaining := w.Header().Get(httpx.HeaderXRateLimitRemaining)
+		reset := w.Header().Get(httpx.HeaderXRateLimitReset)
 
 		return zh.Render.JSON(w, http.StatusOK, zh.M{
 			"message":   "Hello with Redis rate limiting!",
@@ -54,5 +60,5 @@ func main() {
 		})
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

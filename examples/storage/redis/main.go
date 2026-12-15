@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -23,6 +24,14 @@ func main() {
 	}
 	defer func() { _ = client.Close() }()
 
+	app, err := newApp(client)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(app.Start(context.Background()))
+}
+
+func newApp(client *redis.Client) (*zh.Server, error) {
 	// Storage is the generic Redis-backed key-value layer. It also implements
 	// storage.Claimer, storage.Locker, and storage.Inspector, so middleware
 	// adapters can build on it.
@@ -35,7 +44,7 @@ func main() {
 	// maps those onto the storage's key-value and lock methods.
 	idempotencyStore, err := zidempotency.NewStorageAdapter(store)
 	if err != nil {
-		log.Fatalf("Failed to create idempotency adapter: %v", err)
+		return nil, fmt.Errorf("failed to create idempotency adapter: %w", err)
 	}
 
 	app := zh.New()
@@ -51,5 +60,5 @@ func main() {
 		})
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app, nil
 }

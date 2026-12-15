@@ -16,6 +16,10 @@ import (
 )
 
 func main() {
+	log.Fatal(newApp().Start(context.Background()))
+}
+
+func newApp() *zh.Server {
 	certFile, keyFile := "localhost+2.pem", "localhost+2-key.pem"
 
 	// Create HTTP/3 server for WebTransport. Its handler is set once the app
@@ -68,7 +72,7 @@ func main() {
 		return nil
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app
 }
 
 func handleSession(sess *webtransport.Session) {
