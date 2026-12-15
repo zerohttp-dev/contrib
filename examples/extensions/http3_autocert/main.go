@@ -21,10 +21,14 @@ func main() {
 		log.Fatal("Please provide a domain name with -domain flag")
 	}
 
+	log.Fatal(newApp(*domain).Start(context.Background()))
+}
+
+func newApp(domain string) *zh.Server {
 	// Create autocert manager for automatic certificates
 	mgr := zcautocert.New(
 		autocert.DirCache("/var/cache/certs"),
-		[]string{*domain},
+		[]string{domain},
 	)
 
 	// Create the HTTP/3 server before the app so it can be injected through
@@ -60,5 +64,5 @@ func main() {
 	// - HTTP server on :80 (for ACME challenges and redirects)
 	// - HTTPS server on :443 (HTTP/1 and HTTP/2 with AutoTLS)
 	// - HTTP/3 server on :443
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

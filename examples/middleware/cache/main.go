@@ -28,6 +28,10 @@ func main() {
 		log.Fatalf("Failed to connect to Redis: %v\nMake sure Redis is running: docker run -d --name redis -p 6379:6379 redis:7-alpine", err)
 	}
 
+	log.Fatal(newApp(client).Start(context.Background()))
+}
+
+func newApp(client *redis.Client) *zh.Server {
 	// Create Redis-backed cache store
 	cacheStore := rediscache.New(client, rediscache.Config{
 		KeyPrefix: "zerohttp:cache",
@@ -138,5 +142,5 @@ func main() {
 		}),
 	)
 
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

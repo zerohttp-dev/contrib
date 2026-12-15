@@ -16,6 +16,10 @@ var hosts = []string{
 }
 
 func main() {
+	log.Fatal(newApp().Start(context.Background()))
+}
+
+func newApp() *zh.Server {
 	// Create autocert manager for automatic Let's Encrypt certificates
 	mgr := zcautocert.New(
 		autocert.DirCache("/var/cache/certs"), // Certificate cache directory
@@ -46,5 +50,5 @@ func main() {
 
 	// Start serves HTTP (for ACME challenges + redirects), HTTPS, and HTTP/3
 	// automatically when it detects the autocert manager.
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

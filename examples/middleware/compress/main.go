@@ -13,6 +13,10 @@ import (
 )
 
 func main() {
+	log.Fatal(newApp().Start(context.Background()))
+}
+
+func newApp() *zerohttp.Server {
 	app := zerohttp.New()
 
 	// Enable compression with Brotli, Zstd, Gzip, and Deflate
@@ -62,5 +66,5 @@ func main() {
 		})
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

@@ -17,6 +17,10 @@ func main() {
 		Addr: "localhost:6379",
 	})
 
+	log.Fatal(newApp(client).Start(context.Background()))
+}
+
+func newApp(client *redis.Client) *zh.Server {
 	// Create Redis-backed idempotency store
 	store := redisidempotency.New(client, redisidempotency.Config{
 		KeyPrefix: "idempotency",
@@ -38,5 +42,5 @@ func main() {
 		})
 	}))
 
-	log.Fatal(app.Start(context.Background()))
+	return app
 }

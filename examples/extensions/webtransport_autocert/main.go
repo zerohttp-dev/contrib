@@ -24,10 +24,14 @@ func main() {
 		log.Fatal("Please provide a domain name with -domain flag")
 	}
 
+	log.Fatal(newApp(*domain).Start(context.Background()))
+}
+
+func newApp(domain string) *zh.Server {
 	// Create autocert manager for Let's Encrypt
 	mgr := zcautocert.New(
 		autocert.DirCache("/var/cache/certs"),
-		[]string{*domain},
+		[]string{domain},
 	)
 
 	// Create HTTP/3 server. Its handler is set once the app exists.
@@ -74,7 +78,7 @@ func main() {
 	}))
 
 	// Start with AutoTLS - WebTransport starts automatically with Let's Encrypt!
-	log.Fatal(app.Start(context.Background()))
+	return app
 }
 
 func handleSession(sess *webtransport.Session) {

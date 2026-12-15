@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	log.Fatal(newApp().Start(context.Background()))
+}
+
+func newApp() *zh.Server {
 	certFile, keyFile := "localhost+2.pem", "localhost+2-key.pem"
 
 	// Create the HTTP/3 server before the app so it can be injected through
@@ -36,5 +40,5 @@ func main() {
 	}))
 
 	// Start serves HTTPS and HTTP/3 together.
-	log.Fatal(app.Start(context.Background()))
+	return app
 }
