@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/redis/go-redis/v9 v9.24.1
-	go.zerohttp.dev/zerohttp/v2 v2.3.0
+	go.zerohttp.dev/zerohttp/v2 v2.4.2
 )
 
 require (
