@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/lestrrat-go/jwx/v3 v3.5.1
-	go.zerohttp.dev/zerohttp/v2 v2.4.2
+	go.zerohttp.dev/zerohttp/v2 v2.4.3
 )
 
 require (
