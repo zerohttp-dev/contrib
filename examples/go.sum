@@ -133,8 +133,8 @@ go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0 h1:p+HW/e5+Jrisq7cV8oAYCKor4iYpBBTHj
 go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0/go.mod h1:B7/ICdivgBCVogmC2vmbaoEAgEVTL6148gKHthBD8hA=
 go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0 h1:r3Jvm7xqlIwng6bLyvRI4eiGaYha9NPVywhWnVWwtXc=
 go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0/go.mod h1:nJvcdtCpbXXqmKSVRa665xeWAbo0cAscQtL1mGLpNoQ=
-go.zerohttp.dev/zerohttp/v2 v2.4.2 h1:kIQ8QHs9L6c+cekHNqBFhbq2/bm7uUu4eewj/5k9CVQ=
-go.zerohttp.dev/zerohttp/v2 v2.4.2/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
+go.zerohttp.dev/zerohttp/v2 v2.4.3 h1:VswaZBYJ4xTZa4t63MhrJtWAnPxl4tRNq5PQ9fMS8nc=
+go.zerohttp.dev/zerohttp/v2 v2.4.3/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
 golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
 golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=

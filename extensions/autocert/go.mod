@@ -3,7 +3,7 @@ module go.zerohttp.dev/contrib/extensions/autocert/v2
 go 1.27.0
 
 require (
-	go.zerohttp.dev/zerohttp/v2 v2.4.2
+	go.zerohttp.dev/zerohttp/v2 v2.4.3
 	golang.org/x/crypto v0.62.0
 )
 
