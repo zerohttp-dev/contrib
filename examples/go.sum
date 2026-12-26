@@ -131,6 +131,14 @@ go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0 h1:KcOPhe8YQcmueKDGp4i/9s
 go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0/go.mod h1:tAkA9Cvq4y6nNG8YleYiURXdONjPute9mmhlbm7hqBM=
 go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0 h1:J0fmIQzhfE+dutie0r8eBag6zfqWlsqdizRu0BghRpw=
 go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0/go.mod h1:oExCkesqpsq2frwFHiVCuGgFy7Ob8cqu5pJL6o/4Os0=
+go.zerohttp.dev/contrib/log/otel/otlp/v2 v2.0.0 h1:cUbzWL4q8im7yad6cVZydbSHy60rpnCS9AfSPWGA4T4=
+go.zerohttp.dev/contrib/log/otel/otlp/v2 v2.0.0/go.mod h1:JxUdnpczC8W+2skiWbgbespGFFbvxAa1dlrzn0KlyRk=
+go.zerohttp.dev/contrib/metrics/otel/otlp/v2 v2.0.0 h1:+ehxcC+WIVF1JUlpHe2MzADmYMdQshZWMPSm+TNSnG4=
+go.zerohttp.dev/contrib/metrics/otel/otlp/v2 v2.0.0/go.mod h1:JmdKNC/6G/NksLft+IeX8ajJ3AAq7c/SbPQdWSc2b7U=
+go.zerohttp.dev/contrib/metrics/otel/registry/v2 v2.0.0 h1:uqj4cQiuyczI/lTIKnez7xvwd+RFvxKKSmLL15I2XWQ=
+go.zerohttp.dev/contrib/metrics/otel/registry/v2 v2.0.0/go.mod h1:IEoqxCg/nyYXqI9Qg0L4bvYGjj37QZ9GyZ4BjoqSQuo=
+go.zerohttp.dev/contrib/metrics/otel/v2 v2.0.0 h1:bvuB3YuAPDVdLEGTv5nql/dF0UhUxA010Amts1yDVbg=
+go.zerohttp.dev/contrib/metrics/otel/v2 v2.0.0/go.mod h1:zdX3qHwoRFp8ZKBqoHQ0R7fEaGOwfydH1p4zoJuLl6I=
 go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0 h1:9mzyyPc7EnY+MGdu1CvPmV0tO05dNqoEx6Guue1CQZI=
 go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0/go.mod h1:hP+Y6cu/Db0IJCTydcWSZJoW2V4NO5FZO/VZRSxvsMQ=
 go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0 h1:G/p8e8N2ljz9DbuKChmwf7qcjmecADGpCkP+ABz/ZUw=
@@ -143,6 +151,10 @@ go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0 h1:26ydkSIEZfA4Vw2HRyPJ
 go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0/go.mod h1:miUH1dU1YpkXSiwS5Kj5W6i7rriWue4lwpI3dZrFuY4=
 go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0 h1:OB+FRSM3UIbr9J0bS92h2tcYi0AdqUqfZt2xmnsxYBc=
 go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0/go.mod h1:ylgsdypvbGsqKoPU1TpS81efurwqbr9zciXBih6lfvA=
+go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.1 h1:YPTCNt4EU74VubvWJsyzNBoWbz8AgdutEomYH8Z4hCk=
+go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.1/go.mod h1:UUa/9XxX4YunyGeiFTITKh26GR5UUj59x6BaCuet/lg=
+go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.1.0 h1:xy5ulFaJFKZQNda0nr9K0Pl5BKze2kKnUR3FmrQy5dc=
+go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.1.0/go.mod h1:OEVhBU3h9Ucu5rclGq1Z0Y5pngleOB/yCzz3Pd9v12s=
 go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0 h1:p+HW/e5+Jrisq7cV8oAYCKor4iYpBBTHj0GivbAVFt0=
 go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0/go.mod h1:B7/ICdivgBCVogmC2vmbaoEAgEVTL6148gKHthBD8hA=
 go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0 h1:r3Jvm7xqlIwng6bLyvRI4eiGaYha9NPVywhWnVWwtXc=
