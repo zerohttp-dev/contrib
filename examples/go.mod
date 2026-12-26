@@ -13,10 +13,15 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.zerohttp.dev/contrib/extensions/autocert/v2 v2.0.0
 	go.zerohttp.dev/contrib/extensions/http3/v2 v2.0.0
 	go.zerohttp.dev/contrib/extensions/websocket/v2 v2.0.0
 	go.zerohttp.dev/contrib/extensions/webtransport/v2 v2.0.0
+	go.zerohttp.dev/contrib/log/otel/otlp/v2 v2.0.0
+	go.zerohttp.dev/contrib/metrics/otel/otlp/v2 v2.0.0
+	go.zerohttp.dev/contrib/metrics/otel/registry/v2 v2.0.0
+	go.zerohttp.dev/contrib/metrics/otel/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/cache/redis/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/compress/brotli/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/compress/zstd/v2 v2.0.0
@@ -27,7 +32,7 @@ require (
 	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0
 	go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0
 	go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0
-	go.zerohttp.dev/zerohttp/v2 v2.4.3
+	go.zerohttp.dev/zerohttp/v2 v2.10.0
 	golang.org/x/crypto v0.62.0
 )
 
@@ -52,13 +57,20 @@ require (
 	github.com/valyala/fastjson v1.6.10 // indirect
 	github.com/yuin/gopher-lua v1.1.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.12.0 // indirect
+	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

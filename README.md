@@ -18,6 +18,8 @@ For example:
 ```bash
 go get go.zerohttp.dev/contrib/extensions/websocket/v2
 go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
+go get go.zerohttp.dev/contrib/metrics/otel/v2
+go get go.zerohttp.dev/contrib/log/otel/otlp/v2
 ```
 
 ## Extensions
@@ -42,6 +44,20 @@ go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
 | `middleware/tracer/otel` | OpenTelemetry tracer adapter, API only | [examples/middleware/tracer](examples/middleware/tracer) |
 | `middleware/tracer/otel/otlp` | OTLP HTTP and gRPC setup helpers | [examples/middleware/tracer](examples/middleware/tracer) |
 
+## Metrics
+
+| Module | Description | Example |
+|---|---|---|
+| `metrics/otel` | OpenTelemetry HTTP server observer and standalone middleware using stable HTTP semantic conventions | [examples/observability/otel](examples/observability/otel) |
+| `metrics/otel/registry` | OpenTelemetry implementation of `metrics.Registry` with context, exemplars, collectors, and `Gather` | [examples/observability/both](examples/observability/both) |
+| `metrics/otel/otlp` | MeterProvider setup with OTLP HTTP and gRPC metric exporters | [examples/observability/otel](examples/observability/otel) |
+
+## Logging
+
+| Module | Description | Example |
+|---|---|---|
+| `log/otel/otlp` | OTLP HTTP and gRPC `slog.Handler` with minimum level filtering and trace context bridging | [examples/observability/otel](examples/observability/otel) |
+
 ## SSE
 
 | Module | Description | Example |
@@ -59,18 +75,20 @@ go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
 ```text
 extensions/   # Protocol extensions (HTTP/3, WebTransport, WebSocket, autocert)
 middleware/   # Middleware adapters backed by external services
+metrics/      # OpenTelemetry metrics observer, registry adapter, and OTLP setup
+log/          # Trace-correlated logging and OTLP log export
 sse/          # SSE broadcast backends
 storage/      # Storage adapters
 examples/     # One module with runnable examples
 ```
 
-Every leaf directory under `extensions/`, `middleware/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
+Every leaf directory under `extensions/`, `middleware/`, `metrics/`, `log/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
 
 Redis-backed modules default to constant `zerohttp:<module>:` key and channel namespaces. Applications that share a Redis database must set each store's prefix (`KeyPrefix`) and, for `sse/redis`, both `ChannelPrefix` and `StreamKey`; otherwise their cache entries, idempotency records, rate-limit buckets, Pub/Sub messages, and stream entries collide. See each module's package documentation for details.
 
 ## Development
 
-Go 1.27 or newer is required. While zerohttp v2 is unreleased, the modules build against a local core checkout. Clone both repositories side by side:
+Go 1.27 or newer is required. To build all modules against a local core checkout, clone both repositories side by side:
 
 ```bash
 git clone https://github.com/zerohttp-dev/zerohttp.git
@@ -85,7 +103,7 @@ make workspace
 make test
 ```
 
-`make workspace` writes a local `go.work` that includes every module and the core checkout at `../zerohttp`. Set `ZEROHTTP_DIR` to use a different core location. The workspace file is generated and is not committed.
+`make workspace` writes a local `go.work` that includes every module and the core checkout at `../zerohttp`, overriding published module versions for local development. Set `ZEROHTTP_DIR` to use a different core location. The workspace file is generated and is not committed. Without a workspace, modules build against their published dependency versions.
 
 Run an example with:
 

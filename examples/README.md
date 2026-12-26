@@ -6,7 +6,7 @@ All examples share one Go module, `go.zerohttp.dev/contrib/examples`. The module
 
 ## Prerequisites
 
-While zerohttp v2 is unreleased, the examples build against a local core checkout. From the repository root:
+The examples can build against published module versions. To build them against a local core checkout, run from the contrib repository root:
 
 ```bash
 make workspace
@@ -33,6 +33,12 @@ This creates a local `go.work` that includes every module and the core checkout 
 - [**`jwtauth/`**](middleware/jwtauth/) - JWT authentication with lestrrat-go/jwx
 - [**`ratelimit/`**](middleware/ratelimit/) - Redis-backed rate limiting
 - [**`tracer/`**](middleware/tracer/) - OpenTelemetry tracing
+
+### `observability/`
+
+- [**`prometheus/`**](observability/prometheus/) - Core Prometheus-compatible metrics and `/metrics`
+- [**`otel/`**](observability/otel/) - OpenTelemetry observer, OTLP metrics, traces, and logs (no `/metrics`)
+- [**`both/`**](observability/both/) - Prometheus `/metrics` through the OTel registry adapter plus OTLP traces and logs
 
 ### `sse/`
 
