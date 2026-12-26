@@ -20,6 +20,7 @@ go get go.zerohttp.dev/contrib/extensions/websocket/v2
 go get go.zerohttp.dev/contrib/middleware/cache/redis/v2
 go get go.zerohttp.dev/contrib/metrics/otel/v2
 go get go.zerohttp.dev/contrib/log/otel/otlp/v2
+go get go.zerohttp.dev/contrib/observability/otel/v2
 ```
 
 ## Extensions
@@ -58,6 +59,12 @@ go get go.zerohttp.dev/contrib/log/otel/otlp/v2
 |---|---|---|
 | `log/otel/otlp` | OTLP HTTP and gRPC `slog.Handler` with minimum level filtering and trace context bridging | [examples/observability/otel](examples/observability/otel) |
 
+## Observability
+
+| Module | Description | Example |
+|---|---|---|
+| `observability/otel` | One-call setup for OTLP logs, traces, metrics, the HTTP observer, and metrics registry adapter | [starter](https://github.com/zerohttp-dev/starter) |
+
 ## SSE
 
 | Module | Description | Example |
@@ -77,12 +84,13 @@ extensions/   # Protocol extensions (HTTP/3, WebTransport, WebSocket, autocert)
 middleware/   # Middleware adapters backed by external services
 metrics/      # OpenTelemetry metrics observer, registry adapter, and OTLP setup
 log/          # Trace-correlated logging and OTLP log export
+observability/ # Combined OpenTelemetry logs, traces, and metrics setup
 sse/          # SSE broadcast backends
 storage/      # Storage adapters
 examples/     # One module with runnable examples
 ```
 
-Every leaf directory under `extensions/`, `middleware/`, `metrics/`, `log/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
+Every leaf directory under `extensions/`, `middleware/`, `metrics/`, `log/`, `observability/`, `sse/`, and `storage/` is an independent Go module. `examples/` is a single module containing runnable examples. Each library module path ends in `/v2` and the module is tagged independently, for example `middleware/cache/redis/v2.0.0`.
 
 Redis-backed modules default to constant `zerohttp:<module>:` key and channel namespaces. Applications that share a Redis database must set each store's prefix (`KeyPrefix`) and, for `sse/redis`, both `ChannelPrefix` and `StreamKey`; otherwise their cache entries, idempotency records, rate-limit buckets, Pub/Sub messages, and stream entries collide. See each module's package documentation for details.
 
