@@ -13,7 +13,7 @@ import (
 func TestNewMiddlewareRecordsRouteAndStatus(t *testing.T) {
 	reader, mp := newReaderProvider(t)
 	mw, err := NewMiddleware(MiddlewareConfig{
-		Config: Config{MeterProvider: mp, RecordActiveRequests: true},
+		MeterProvider: mp, RecordActiveRequests: true,
 		RoutePattern: func(r *http.Request) (string, bool) {
 			if r.URL.Path == "/users/42" {
 				return "/users/{id}", true
@@ -61,7 +61,7 @@ func TestNewMiddlewareRoutePatternFallback(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.pattern, func(t *testing.T) {
 			reader, mp := newReaderProvider(t)
-			mw, err := NewMiddleware(MiddlewareConfig{Config: Config{MeterProvider: mp}})
+			mw, err := NewMiddleware(MiddlewareConfig{MeterProvider: mp})
 			if err != nil {
 				t.Fatalf("NewMiddleware: %v", err)
 			}
@@ -84,7 +84,7 @@ func TestNewMiddlewareRoutePatternFallback(t *testing.T) {
 func TestNewMiddlewareFilters(t *testing.T) {
 	reader, mp := newReaderProvider(t)
 	mw, err := NewMiddleware(MiddlewareConfig{
-		Config:        Config{MeterProvider: mp},
+		MeterProvider: mp,
 		ExcludedPaths: []string{"/health", "/metrics/*"},
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func TestNewMiddlewareFilters(t *testing.T) {
 
 	reader2, mp2 := newReaderProvider(t)
 	included, err := NewMiddleware(MiddlewareConfig{
-		Config:        Config{MeterProvider: mp2},
+		MeterProvider: mp2,
 		IncludedPaths: []string{"/api/"},
 	})
 	if err != nil {
@@ -137,7 +137,7 @@ func TestNewMiddlewareBothPathListsPanics(t *testing.T) {
 
 func TestNewMiddlewarePanicBeforeWrite(t *testing.T) {
 	reader, mp := newReaderProvider(t)
-	mw, err := NewMiddleware(MiddlewareConfig{Config: Config{MeterProvider: mp}})
+	mw, err := NewMiddleware(MiddlewareConfig{MeterProvider: mp})
 	if err != nil {
 		t.Fatalf("NewMiddleware: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestNewMiddlewarePanicBeforeWrite(t *testing.T) {
 
 func TestNewMiddlewarePanicAfterCommit(t *testing.T) {
 	reader, mp := newReaderProvider(t)
-	mw, err := NewMiddleware(MiddlewareConfig{Config: Config{MeterProvider: mp}})
+	mw, err := NewMiddleware(MiddlewareConfig{MeterProvider: mp})
 	if err != nil {
 		t.Fatalf("NewMiddleware: %v", err)
 	}
@@ -192,12 +192,12 @@ func TestNewMiddlewarePanicAfterCommit(t *testing.T) {
 func TestNewMiddlewareObserverCallbackPanicIsolated(t *testing.T) {
 	// CustomAttributes panics, but the request still completes and duration records.
 	reader, mp := newReaderProvider(t)
-	mw, err := NewMiddleware(MiddlewareConfig{Config: Config{
+	mw, err := NewMiddleware(MiddlewareConfig{
 		MeterProvider: mp,
 		CustomAttributes: func(*http.Request, zhmetrics.RequestObservation) []attribute.KeyValue {
 			panic("custom panic")
 		},
-	}})
+	})
 	if err != nil {
 		t.Fatalf("NewMiddleware: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestNewMiddlewarePathFilterTrailingSlashParity(t *testing.T) {
 	t.Run("excluded trailing slash covers base path", func(t *testing.T) {
 		reader, mp := newReaderProvider(t)
 		mw, err := NewMiddleware(MiddlewareConfig{
-			Config:        Config{MeterProvider: mp},
+			MeterProvider: mp,
 			ExcludedPaths: []string{"/health/"},
 		})
 		if err != nil {
@@ -240,7 +240,7 @@ func TestNewMiddlewarePathFilterTrailingSlashParity(t *testing.T) {
 	t.Run("included trailing slash covers base and versioned paths", func(t *testing.T) {
 		reader, mp := newReaderProvider(t)
 		mw, err := NewMiddleware(MiddlewareConfig{
-			Config:        Config{MeterProvider: mp},
+			MeterProvider: mp,
 			IncludedPaths: []string{"/api/"},
 		})
 		if err != nil {
@@ -263,7 +263,7 @@ func TestNewMiddlewarePathFilterTrailingSlashParity(t *testing.T) {
 func TestNewMiddlewareRoutePatternPanicIsolated(t *testing.T) {
 	reader, mp := newReaderProvider(t)
 	mw, err := NewMiddleware(MiddlewareConfig{
-		Config: Config{MeterProvider: mp},
+		MeterProvider: mp,
 		RoutePattern: func(*http.Request) (string, bool) {
 			panic("route panic")
 		},
@@ -289,12 +289,12 @@ func TestNewMiddlewareRoutePatternPanicIsolated(t *testing.T) {
 
 func TestNewMiddlewareRequestSnapshot(t *testing.T) {
 	reader, mp := newReaderProvider(t)
-	mw, err := NewMiddleware(MiddlewareConfig{Config: Config{
+	mw, err := NewMiddleware(MiddlewareConfig{
 		MeterProvider: mp,
 		CustomAttributes: func(r *http.Request, _ zhmetrics.RequestObservation) []attribute.KeyValue {
 			return []attribute.KeyValue{attribute.String("observed.path", r.URL.Path)}
 		},
-	}})
+	})
 	if err != nil {
 		t.Fatalf("NewMiddleware: %v", err)
 	}

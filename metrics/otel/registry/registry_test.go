@@ -393,12 +393,10 @@ func TestRegistryGaugeConcurrentUpdates(t *testing.T) {
 	g := reg.Gauge("g")
 	const workers = 100
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			g.Add(1)
-		}()
+		})
 	}
 	wg.Wait()
 	m := metricForLabels(t, familyByName(t, reg.Gather(), "g"), map[string]string{})

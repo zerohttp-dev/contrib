@@ -248,10 +248,10 @@ func (*testTypedSession) End(context.Context, zhmetrics.RequestObservation) {}
 
 func TestStandaloneMiddlewareInvalidBuckets(t *testing.T) {
 	_, mp := newReaderProvider(t)
-	if _, err := NewMiddleware(MiddlewareConfig{Config: Config{
+	if _, err := NewMiddleware(MiddlewareConfig{
 		MeterProvider:   mp,
 		DurationBuckets: []float64{0.5, 0.1},
-	}}); err == nil {
+	}); err == nil {
 		t.Fatal("expected invalid buckets error")
 	}
 }
@@ -259,8 +259,8 @@ func TestStandaloneMiddlewareInvalidBuckets(t *testing.T) {
 func TestStandaloneMiddlewareResolverMissOmitsRoute(t *testing.T) {
 	reader, mp := newReaderProvider(t)
 	mw, err := NewMiddleware(MiddlewareConfig{
-		Config:       Config{MeterProvider: mp},
-		RoutePattern: func(*http.Request) (string, bool) { return "", false },
+		MeterProvider: mp,
+		RoutePattern:  func(*http.Request) (string, bool) { return "", false },
 	})
 	if err != nil {
 		t.Fatalf("NewMiddleware: %v", err)

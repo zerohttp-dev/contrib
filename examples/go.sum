@@ -64,9 +64,9 @@ github.com/redis/go-redis/v9 v9.24.1/go.mod h1:ted97kpLnB4S2KJkTkw+7GzRjgkFnU909
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
 github.com/segmentio/asm v1.2.1/go.mod h1:BqMnlJP91P8d+4ibuonYZw9mfnzI9HfxselHZr5aAcs=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
+github.com/stretchr/testify v1.7.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/stretchr/testify v1.7.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/valyala/fastjson v1.6.10 h1:/yjJg8jaVQdYR3arGxPE2X5z89xrlhS0eGXdv+ADTh4=
 github.com/valyala/fastjson v1.6.10/go.mod h1:e6FubmQouUNP73jtMLmcbxS6ydWIpOfhz34TSfO3JaE=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
@@ -143,10 +143,6 @@ go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0 h1:26ydkSIEZfA4Vw2HRyPJ
 go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2 v2.0.0/go.mod h1:miUH1dU1YpkXSiwS5Kj5W6i7rriWue4lwpI3dZrFuY4=
 go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0 h1:OB+FRSM3UIbr9J0bS92h2tcYi0AdqUqfZt2xmnsxYBc=
 go.zerohttp.dev/contrib/middleware/ratelimit/redis/v2 v2.0.0/go.mod h1:ylgsdypvbGsqKoPU1TpS81efurwqbr9zciXBih6lfvA=
-go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0 h1:w6Bpg9x9xmwnKxCGDeyJRqHu18c07YaktqqLaCWXfw8=
-go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.0/go.mod h1:9zKdR8XDDAOEPK2dKaYZEwN+bZfIgmkE3hTocBntWbo=
-go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0 h1:4nGSjdpLZCq6NXVDZWX5nJs5tnmzGk0/1sd67+3VZjs=
-go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.0.0/go.mod h1:aC0RXQbqWk+12PjszyjL2hhNn0iVh6tz2Vau1Br/3os=
 go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0 h1:p+HW/e5+Jrisq7cV8oAYCKor4iYpBBTHj0GivbAVFt0=
 go.zerohttp.dev/contrib/sse/redis/v2 v2.0.0/go.mod h1:B7/ICdivgBCVogmC2vmbaoEAgEVTL6148gKHthBD8hA=
 go.zerohttp.dev/contrib/storage/redis/v2 v2.0.0 h1:r3Jvm7xqlIwng6bLyvRI4eiGaYha9NPVywhWnVWwtXc=

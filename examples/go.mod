@@ -80,3 +80,12 @@ require (
 	google.golang.org/grpc v1.85.1 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace (
+	go.zerohttp.dev/contrib/log/otel/otlp/v2 => ../log/otel/otlp
+	go.zerohttp.dev/contrib/metrics/otel/otlp/v2 => ../metrics/otel/otlp
+	go.zerohttp.dev/contrib/metrics/otel/registry/v2 => ../metrics/otel/registry
+	go.zerohttp.dev/contrib/metrics/otel/v2 => ../metrics/otel
+	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 => ../middleware/tracer/otel/otlp
+	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 => ../middleware/tracer/otel
+)
