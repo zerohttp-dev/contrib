@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  unit:
+  pre-commit:
     name: pre-commit
     runs-on: ubuntu-latest
     steps:
