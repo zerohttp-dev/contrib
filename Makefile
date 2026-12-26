@@ -34,11 +34,12 @@ COVERFLAGS := -covermode=atomic
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
-# Core checkout used for local builds until zerohttp v2 is published.
+# Core checkout used for local development builds.
 ZEROHTTP_DIR ?= ../zerohttp
+ZEROHTTP_VERSION ?= v2.10.0
 
 # All module directories (subdirs that contain go.mod), excluding the repo root
-# and the core checkout that CI creates.
+# and the core checkout directory.
 ALL_MODULE_DIRS := $(shell find . -mindepth 2 -name go.mod -not -path './.zerohttp/*' -print0 | xargs -0 -n1 dirname | sort)
 
 # Module directories excluding examples (for test/cover/bench)
@@ -63,28 +64,28 @@ ifeq (, $(shell which pre-commit))
 	$(error "pre-commit not in $(PATH), pre-commit (https://pre-commit.com) is required")
 endif
 
-# The core module is not published yet, so build against a local checkout.
-# A workspace alone does not satisfy versioned requirements for modules that
-# have external dependencies, hence the explicit versioned replaces.
-#
-# This target is temporary scaffolding. Once go.zerohttp.dev/zerohttp/v2 and
-# the contrib leaves are published, delete it, ZEROHTTP_DIR, and the replace
-# edits, and rely on normal module resolution.
+# Assemble a workspace against the local core checkout and leaf modules for
+# development. A workspace alone does not satisfy versioned requirements for
+# modules that have external dependencies, hence the explicit versioned
+# replaces.
 workspace:
 	rm -f go.work go.work.sum
 	go work init
-	@for m in $(ALL_MODULE_DIRS); do go work use ./$$m; done
+	@# Add leaf modules before examples so local leaves satisfy the examples
+	@# module's requirements while the workspace is assembled.
+	@for m in $(filter-out ./examples,$(ALL_MODULE_DIRS)); do go work use ./$$m; done
 	@if [ -d "$(ZEROHTTP_DIR)" ]; then \
 		core_module=$$(awk '$$1 == "module" { print $$2; exit }' "$(ZEROHTTP_DIR)/go.mod"); \
 		go work use "$(ZEROHTTP_DIR)"; \
-		go work edit -replace="$$core_module@v2.0.0=$(ZEROHTTP_DIR)"; \
+		go work edit -replace="$$core_module@$(ZEROHTTP_VERSION)=$(ZEROHTTP_DIR)"; \
 	else \
-		echo "warning: no zerohttp checkout at $(ZEROHTTP_DIR); builds will fail until core v2 is published"; \
+		echo "warning: no zerohttp checkout at $(ZEROHTTP_DIR); using published module versions"; \
 	fi
 	@for m in $(MODULE_DIRS); do \
 		modpath=$$(awk '$$1 == "module" { print $$2; exit }' $$m/go.mod); \
 		go work edit -replace="$$modpath@v2.0.0=$$m"; \
 	done
+	@if [ -d "./examples" ]; then go work use ./examples; fi
 
 dev: check-pre-commit workspace
 	pre-commit install

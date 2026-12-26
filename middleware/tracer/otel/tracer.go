@@ -82,9 +82,36 @@ func spanContextFromTraceContext(tc trace.TraceContext) otelTrace.SpanContext {
 	})
 }
 
+// TraceContextFromContext reads the active OpenTelemetry span context from ctx
+// and converts it to a zerohttp TraceContext. It returns false when ctx has no
+// valid OTel span.
+func TraceContextFromContext(ctx context.Context) (trace.TraceContext, bool) {
+	sc := otelTrace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		return trace.TraceContext{}, false
+	}
+	return trace.TraceContext{
+		TraceID:    sc.TraceID().String(),
+		SpanID:     sc.SpanID().String(),
+		Flags:      byte(sc.TraceFlags()),
+		TraceState: sc.TraceState().String(),
+	}, true
+}
+
 // Span wraps an OpenTelemetry span for zerohttp.
 type Span struct {
 	span otelTrace.Span
+}
+
+// SpanContext returns the trace context of the wrapped OpenTelemetry span.
+func (s *Span) SpanContext() trace.TraceContext {
+	sc := s.span.SpanContext()
+	return trace.TraceContext{
+		TraceID:    sc.TraceID().String(),
+		SpanID:     sc.SpanID().String(),
+		Flags:      byte(sc.TraceFlags()),
+		TraceState: sc.TraceState().String(),
+	}
 }
 
 // End completes the span.
