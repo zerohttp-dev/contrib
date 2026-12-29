@@ -3,7 +3,7 @@ module go.zerohttp.dev/contrib/middleware/jwtauth/jwx/v2
 go 1.27.0
 
 require (
-	github.com/lestrrat-go/jwx/v3 v3.5.1
+	github.com/lestrrat-go/jwx/v3 v3.5.2
 	go.zerohttp.dev/zerohttp/v2 v2.10.0
 )
 
