@@ -1,5 +1,5 @@
-go.zerohttp.dev/zerohttp/v2 v2.10.0 h1:9nwcFenPXnHOG0nxznz3tEcGYzyu45YcLDr1I6UKndM=
-go.zerohttp.dev/zerohttp/v2 v2.10.0/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
+go.zerohttp.dev/zerohttp/v2 v2.11.1 h1:ps4bgNJk6T+i0muZcUsZpB8EVyxTexIP5ZHK+2WSrFo=
+go.zerohttp.dev/zerohttp/v2 v2.11.1/go.mod h1:c7+EaqW3dlG3guZVCAwjZD7SawT9xsQ21hHjDCZKgPM=
 golang.org/x/crypto v0.62.0 h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=
 golang.org/x/crypto v0.62.0/go.mod h1:qywgRrkk8CUzHAezvsBJWGQjrBXHTAgebh8POubonFg=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
