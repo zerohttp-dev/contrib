@@ -7,7 +7,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	go.zerohttp.dev/zerohttp/v2 v2.10.0
+	go.zerohttp.dev/zerohttp/v2 v2.11.1
 )
 
 require (
