@@ -10,7 +10,7 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/sdk/log v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
-	go.zerohttp.dev/zerohttp/v2 v2.11.1
+	go.zerohttp.dev/zerohttp/v2 v2.12.0
 	google.golang.org/grpc v1.86.0
 )
 
