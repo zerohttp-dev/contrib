@@ -8,7 +8,7 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.1.0
-	go.zerohttp.dev/zerohttp/v2 v2.11.1
+	go.zerohttp.dev/zerohttp/v2 v2.12.0
 	google.golang.org/grpc v1.86.0
 )
 

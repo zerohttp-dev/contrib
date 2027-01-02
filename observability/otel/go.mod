@@ -13,7 +13,7 @@ require (
 	go.zerohttp.dev/contrib/metrics/otel/v2 v2.0.0
 	go.zerohttp.dev/contrib/middleware/tracer/otel/otlp/v2 v2.0.1
 	go.zerohttp.dev/contrib/middleware/tracer/otel/v2 v2.1.0
-	go.zerohttp.dev/zerohttp/v2 v2.11.1
+	go.zerohttp.dev/zerohttp/v2 v2.12.0
 	google.golang.org/grpc v1.86.0
 )
 

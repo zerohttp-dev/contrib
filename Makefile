@@ -36,7 +36,7 @@ GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 # Core checkout used for local development builds.
 ZEROHTTP_DIR ?= ../zerohttp
-ZEROHTTP_VERSION ?= v2.10.0
+ZEROHTTP_VERSION ?= v2.12.0
 
 # All module directories (subdirs that contain go.mod), excluding the repo root
 # and the core checkout directory.
